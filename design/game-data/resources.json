@@ -1,0 +1,20 @@
+[
+  {
+    "Material": "Coal",
+    "Color": "#1E1E22",
+    "Terrains": "Solid ground, Sand",
+    "SiteSize": 40,
+    "Frequency": 3,
+    "MinHubDistance": 0,
+    "StartingSite": true
+  },
+  {
+    "Material": "Iron Ore",
+    "Color": "#A8552F",
+    "Terrains": "Solid ground, Sand",
+    "SiteSize": 40,
+    "Frequency": 3,
+    "MinHubDistance": 0,
+    "StartingSite": true
+  }
+]

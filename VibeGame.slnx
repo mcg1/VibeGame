@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/DesignTool/">
+    <Project Path="DesignTool/VibeGame.DesignTool.csproj" />
+  </Folder>
+  <Project Path="DesignTool.Tests/DesignTool.Tests.csproj" />
+</Solution>

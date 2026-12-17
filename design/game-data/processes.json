@@ -1,0 +1,23 @@
+[
+  {
+    "Name": "Iron ingots",
+    "Building": "Smelter",
+    "Inputs": "Coal:1; Iron Ore:2",
+    "Outputs": "Iron ingot:2",
+    "Seconds": null
+  },
+  {
+    "Name": "Gear",
+    "Building": "Forge",
+    "Inputs": "Iron ingot:1",
+    "Outputs": "Gear:1",
+    "Seconds": null
+  },
+  {
+    "Name": "Iron bar",
+    "Building": "Forge",
+    "Inputs": "Iron ingot:2",
+    "Outputs": "Iron bar:1",
+    "Seconds": null
+  }
+]

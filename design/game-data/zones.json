@@ -1,0 +1,16 @@
+[
+  {
+    "Name": "Basic",
+    "Terrains": "Solid ground, Sand, Mountains / rocks, Water",
+    "MinHubDistance": 0,
+    "MinPercent": 0,
+    "MinCount": 1
+  },
+  {
+    "Name": "Lava",
+    "Terrains": "Lava, Red sand, Mountains / rocks",
+    "MinHubDistance": 40,
+    "MinPercent": 10,
+    "MinCount": 1
+  }
+]

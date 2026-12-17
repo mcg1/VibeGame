@@ -1,0 +1,266 @@
+[
+  {
+    "Name": "Hub",
+    "Width": 6,
+    "Height": 6,
+    "Notes": "",
+    "ImageWidth": 256,
+    "ImageHeight": 256,
+    "ImagePath": ""
+  },
+  {
+    "Name": "Storage container",
+    "Width": 3,
+    "Height": 3,
+    "Notes": "",
+    "ImageWidth": 256,
+    "ImageHeight": 256,
+    "ImagePath": ""
+  },
+  {
+    "Name": "Building supply warehouse",
+    "Width": 3,
+    "Height": 3,
+    "Notes": "",
+    "ImageWidth": 256,
+    "ImageHeight": 256,
+    "ImagePath": ""
+  },
+  {
+    "Name": "Forge",
+    "Width": 4,
+    "Height": 3,
+    "Notes": "",
+    "ImageWidth": 256,
+    "ImageHeight": 256,
+    "ImagePath": ""
+  },
+  {
+    "Name": "Basic factory",
+    "Width": 4,
+    "Height": 4,
+    "Notes": "",
+    "ImageWidth": 256,
+    "ImageHeight": 256,
+    "ImagePath": ""
+  },
+  {
+    "Name": "Mine",
+    "Width": 2,
+    "Height": 2,
+    "Notes": "",
+    "ImageWidth": 256,
+    "ImageHeight": 256,
+    "ImagePath": "",
+    "Art": {
+      "Width": 128,
+      "Height": 128,
+      "Layers": [
+        {
+          "Name": "building",
+          "Shapes": [
+            {
+              "D": "M 10 6 L 118 6 Q 122 6 122 10 L 122 118 Q 122 122 118 122 L 10 122 Q 6 122 6 118 L 6 10 Q 6 6 10 6 Z",
+              "Fill": "#5C6070",
+              "Stroke": "#1B1B22",
+              "StrokeWidth": 3
+            },
+            {
+              "D": "M 6 10 Q 6 6 10 6 L 118 6 Q 122 6 122 10 L 122 96 L 6 96 Z",
+              "Fill": "#8C92A3",
+              "Stroke": "#1B1B22",
+              "StrokeWidth": 3
+            },
+            {
+              "D": "M 10 10 L 118 10 L 112 16 L 16 16 L 16 86 L 10 92 Z",
+              "Fill": "#B9BECC",
+              "Stroke": "none",
+              "StrokeWidth": 0
+            },
+            {
+              "D": "M 118 10 L 118 92 L 10 92 L 16 86 L 112 86 L 112 16 Z",
+              "Fill": "#737889",
+              "Stroke": "none",
+              "StrokeWidth": 0
+            },
+            {
+              "D": "M 24 51 A 40 40 0 1 1 104 51 A 40 40 0 1 1 24 51 Z",
+              "Fill": "#737889",
+              "Stroke": "#1B1B22",
+              "StrokeWidth": 3
+            },
+            {
+              "D": "M 30 51 A 34 34 0 1 1 98 51 A 34 34 0 1 1 30 51 Z",
+              "Fill": "#3E414D",
+              "Stroke": "none",
+              "StrokeWidth": 0
+            },
+            {
+              "D": "M 17 20 A 3 3 0 1 1 23 20 A 3 3 0 1 1 17 20 Z M 105 20 A 3 3 0 1 1 111 20 A 3 3 0 1 1 105 20 Z M 17 82 A 3 3 0 1 1 23 82 A 3 3 0 1 1 17 82 Z M 105 82 A 3 3 0 1 1 111 82 A 3 3 0 1 1 105 82 Z",
+              "Fill": "#DDE0E8",
+              "Stroke": "#1B1B22",
+              "StrokeWidth": 2
+            },
+            {
+              "D": "M 44 122 L 44 108 Q 44 98 54 98 L 74 98 Q 84 98 84 108 L 84 122 Z",
+              "Fill": "#24242C",
+              "Stroke": "#C8893A",
+              "StrokeWidth": 5
+            },
+            {
+              "D": "M 54 122 L 58 106 M 74 122 L 70 106 M 55 117 L 73 117 M 57 110 L 71 110",
+              "Fill": "none",
+              "Stroke": "#8C92A3",
+              "StrokeWidth": 2
+            },
+            {
+              "D": "M 14 103 L 34 103 L 34 115 L 14 115 Z",
+              "Fill": "#E0B23C",
+              "Stroke": "#1B1B22",
+              "StrokeWidth": 3
+            },
+            {
+              "D": "M 17 115 L 25 103 L 30 103 L 22 115 Z",
+              "Fill": "#1B1B22",
+              "Stroke": "none",
+              "StrokeWidth": 0
+            },
+            {
+              "D": "M 96 109 A 10 10 0 1 1 116 109 A 10 10 0 1 1 96 109 Z",
+              "Fill": "#3E414D",
+              "Stroke": "#1B1B22",
+              "StrokeWidth": 3
+            }
+          ],
+          "Motions": []
+        },
+        {
+          "Name": "dust",
+          "Shapes": [
+            {
+              "D": "M 46 101 A 5 5 0 1 1 56 101 A 5 5 0 1 1 46 101 Z M 73 103 A 4 4 0 1 1 81 103 A 4 4 0 1 1 73 103 Z",
+              "Fill": "#B8A58A",
+              "Stroke": "none",
+              "StrokeWidth": 0
+            }
+          ],
+          "Motions": [
+            {
+              "Type": "rise",
+              "When": "working",
+              "Period": 1.4,
+              "X": 0,
+              "Y": -12,
+              "Amount": 0,
+              "Colors": null
+            },
+            {
+              "Type": "blink",
+              "When": "idle",
+              "Period": 1,
+              "X": 0,
+              "Y": 0,
+              "Amount": 0,
+              "Colors": null
+            }
+          ]
+        },
+        {
+          "Name": "rotor",
+          "Shapes": [
+            {
+              "D": "M 57 54 L 59 22 Q 64 16 69 22 L 71 54 Z M 69.2 50.9 L 95.9 68.7 Q 98.6 76 90.9 77.3 L 62.2 63.1 Z M 58.8 50.9 L 32.1 68.7 Q 29.4 76 37.1 77.3 L 65.8 63.1 Z",
+              "Fill": "#E39A35",
+              "Stroke": "#1B1B22",
+              "StrokeWidth": 3
+            },
+            {
+              "D": "M 60 46 L 61.5 23 L 64 21 L 64 46 Z M 74.5 57 L 94 70 L 94.5 73 L 74.5 61 Z M 51 55 L 34 69 L 34 72 L 54 59 Z",
+              "Fill": "#FFCB6B",
+              "Stroke": "none",
+              "StrokeWidth": 0
+            },
+            {
+              "D": "M 50 56 A 14 14 0 1 1 78 56 A 14 14 0 1 1 50 56 Z",
+              "Fill": "#B9BECC",
+              "Stroke": "#1B1B22",
+              "StrokeWidth": 3
+            },
+            {
+              "D": "M 58 56 A 6 6 0 1 1 70 56 A 6 6 0 1 1 58 56 Z",
+              "Fill": "#5C6070",
+              "Stroke": "#1B1B22",
+              "StrokeWidth": 2
+            }
+          ],
+          "Motions": [
+            {
+              "Type": "spin",
+              "When": "working",
+              "Period": 0.5,
+              "X": 64,
+              "Y": 56,
+              "Amount": 120,
+              "Colors": null
+            }
+          ]
+        },
+        {
+          "Name": "status light",
+          "Shapes": [
+            {
+              "D": "M 100 109 A 6 6 0 1 1 112 109 A 6 6 0 1 1 100 109 Z",
+              "Fill": "#E8A330",
+              "Stroke": "none",
+              "StrokeWidth": 0
+            }
+          ],
+          "Motions": [
+            {
+              "Type": "colour",
+              "When": "working",
+              "Period": 1,
+              "X": 0,
+              "Y": 0,
+              "Amount": 0,
+              "Colors": [
+                "#5CE65C",
+                "#B6FF9E"
+              ]
+            }
+          ]
+        },
+        {
+          "Name": "light glint",
+          "Shapes": [
+            {
+              "D": "M 102 107 A 2 2 0 1 1 106 107 A 2 2 0 1 1 102 107 Z",
+              "Fill": "#FFFFFF",
+              "Stroke": "none",
+              "StrokeWidth": 0
+            }
+          ],
+          "Motions": []
+        }
+      ]
+    }
+  },
+  {
+    "Name": "Smelter",
+    "Width": 2,
+    "Height": 2,
+    "Notes": "Input: 10 coal and 10 iron ore; output: 10 units.",
+    "ImageWidth": 256,
+    "ImageHeight": 256,
+    "ImagePath": ""
+  },
+  {
+    "Name": "Conveyor",
+    "Width": 1,
+    "Height": 1,
+    "Notes": "Initial throughput: 10 items per second.",
+    "ImageWidth": 256,
+    "ImageHeight": 256,
+    "ImagePath": ""
+  }
+]

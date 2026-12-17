@@ -1,0 +1,1117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ironhold — Conveyor concept</title>
+  <style>
+    :root { color-scheme: dark; --ink: #e8e4d8; --muted: #9c9b8e; --panel: #20231f; --line: #3b4037; --gold: #efbd64; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #171a17; color: var(--ink); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+    header { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: center; padding: 10px 18px; border-bottom: 1px solid var(--line); background: #1d201d; }
+    h1 { margin: 0; font-size: 15px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
+    h1 span { margin-left: 10px; color: var(--muted); font-size: 11px; font-weight: 400; letter-spacing: .08em; }
+    .group { display: flex; gap: 6px; align-items: center; }
+    button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+    button:hover { border-color: #6c6249; }
+    button.on { border-color: var(--gold); color: var(--gold); background: #302d24; }
+    kbd { color: var(--muted); font-size: 11px; margin-right: 4px; }
+    label { color: var(--muted); font-size: 12px; display: flex; gap: 8px; align-items: center; }
+    input[type=range] { width: 120px; accent-color: var(--gold); }
+    main { max-width: 1320px; margin: 0 auto; padding: 14px 18px; }
+    canvas { display: block; width: 100%; height: auto; border: 1px solid #474b3f; border-radius: 8px; cursor: crosshair; touch-action: none; }
+    #stats { display: flex; flex-wrap: wrap; gap: 6px 24px; margin-top: 10px; color: var(--muted); font-size: 12px; }
+    #stats b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+    #help { margin-top: 6px; color: var(--muted); font-size: 11px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Conveyor concept<span>Ironhold</span></h1>
+    <div class="group" id="tools">
+      <button data-tool="belt"><kbd>1</kbd>Conveyor</button>
+      <button data-tool="junction"><kbd>2</kbd>Junction</button>
+      <button data-tool="router"><kbd>3</kbd>Router</button>
+      <button data-tool="iron"><kbd>4</kbd>Iron mine</button>
+      <button data-tool="coal"><kbd>5</kbd>Coal mine</button>
+      <button data-tool="erase"><kbd>6</kbd>Erase</button>
+      <button data-tool="storage"><kbd>7</kbd>Storage</button>
+      <button data-tool="loader"><kbd>8</kbd>Loader</button>
+    </div>
+    <div class="group">
+      <button id="lmode" title="Direction for new loaders; click an existing loader with the Loader tool to apply"><kbd>T</kbd><span></span></button>
+      <button id="lfilter" title="Item filter for new loaders"><kbd>F</kbd><span></span></button>
+    </div>
+    <label>Mine rate <input id="rate" type="range" min="0.5" max="12" step="0.5" value="3"> <b id="rateVal">3</b>/s</label>
+    <div class="group">
+      <button id="pause"><kbd>Space</kbd>Pause</button>
+      <button id="demo">Demo layout</button>
+      <button id="loaderDemo">Loader demo</button>
+      <button id="clear">Clear</button>
+    </div>
+  </header>
+  <main>
+    <canvas id="map"></canvas>
+    <div id="stats"></div>
+    <div id="help">Drag to lay conveyors (direction follows the drag) · <b>R</b> rotates the next belt · right-drag erases. Buildings never touch belts themselves: mines fill an internal stock (max 20) and the hub only receives what a loader delivers.<br>
+      <b>Loader:</b> pick the Loader tool (8), click an empty or conveyor tile touching a building (start), then click a belt on the same line up to 2 tiles further out, or the start tile itself (end). <b>T</b> flips direction (belt → building / building → belt), <b>F</b> cycles the item filter; click an existing loader to apply them. One loader per tile; buildings with no inputs (mines) refuse inbound loaders. Esc or right-click cancels. 5 items/s per loader.</div>
+  </main>
+
+  <script>
+"use strict";
+
+// ---------------------------------------------------------------------------
+// Simulation. Free of DOM access so it can be run headless.
+//
+// Model (after Mindustry's Conveyor): each belt tile holds a short sorted list
+// of items, each with a position `y` along the tile (0 = back edge, 1 = front
+// edge) and a lateral offset `x` that decays to the centre line. Items keep a
+// minimum gap, so throughput = BELT_SPEED / ITEM_GAP = 10 items/s.
+// ---------------------------------------------------------------------------
+const COLS = 40, ROWS = 24, TILE = 32;
+const DT = 1 / 60;
+const BELT_SPEED = 4;                         // tiles per second
+const ITEM_GAP = 0.4;                         // minimum spacing in tiles
+const BELT_CAP = 4;
+const SIDE_MIN = 0.5, SIDE_MAX = 1;           // span of a tile where a side feeder may insert
+const GAP_TIME = ITEM_GAP / BELT_SPEED;       // 0.1 s between items
+const CROSS_TIME = 1 / BELT_SPEED;            // time to cross a whole tile
+const DX = [1, 0, -1, 0], DY = [0, 1, 0, -1]; // 0 east, 1 south, 2 west, 3 north
+const IRON = 0, COAL = 1;
+const settings = { mineRate: 3 };
+
+const grid = new Array(COLS * ROWS).fill(null);
+const loaderGrid = new Array(COLS * ROWS).fill(null);   // loader strips share tiles with conveyors
+const buildings = [];
+let simTime = 0;
+
+const cellAt = (x, y) => (x < 0 || y < 0 || x >= COLS || y >= ROWS) ? null : grid[y * COLS + x];
+const clamp = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+const approach = (v, to, step) => v < to ? Math.min(v + step, to) : Math.max(v - step, to);
+
+function feeds(nx, ny, tx, ty) {
+  const b = cellAt(nx, ny);
+  if (!b) return false;
+  if (b instanceof Belt) return b.x + DX[b.rot] === tx && b.y + DY[b.rot] === ty;
+  return b.outputs;
+}
+
+class Building {
+  constructor(x, y, w, h) { this.x = x; this.y = y; this.w = w; this.h = h; }
+  get outputs() { return false; }
+  accept(dir, kind) { return false; }
+  canTake(dir) { return this.accept(dir, 0); }
+  handle(dir, kind, lateral) { }
+  update(dt) { }
+  relink() { }
+  // Loader interface. Belts never use these: only loaders move goods across a building boundary.
+  get hasInput() { return false; }    // accepts inbound loaders
+  get hasOutput() { return false; }   // accepts outbound loaders
+  canStore(kind) { return false; }
+  store(kind) { }
+  peek(filter) { return -1; }         // kind of a stored item matching filter (-1 = any), or -1
+  take(kind) { }
+}
+
+class Belt extends Building {
+  constructor(x, y, rot) {
+    super(x, y, 1, 1);
+    this.rot = rot;
+    this.len = 0;
+    this.ys = new Float32Array(BELT_CAP);
+    this.xs = new Float32Array(BELT_CAP);
+    this.oys = new Float32Array(BELT_CAP);   // visual-only forward lag after a side insert, decays to 0
+    this.ks = new Uint8Array(BELT_CAP);
+    this.minItem = 1;
+    this.sideIdx = 0;
+    this.next = null;
+    this.aligned = false;
+    this.side = 0;   // 0 straight; -1/+1 curve entered from that local side
+  }
+
+  relink() {
+    const r = this.rot;
+    this.next = cellAt(this.x + DX[r], this.y + DY[r]);
+    this.aligned = this.next instanceof Belt && this.next.rot === r;
+    const back = feeds(this.x - DX[r], this.y - DY[r], this.x, this.y);
+    const l = (r + 3) & 3, rt = (r + 1) & 3;
+    const left = feeds(this.x + DX[l], this.y + DY[l], this.x, this.y);
+    const right = feeds(this.x + DX[rt], this.y + DY[rt], this.x, this.y);
+    this.side = (!back && left !== right) ? (left ? -1 : 1) : 0;
+  }
+
+  accept(dir, kind) {
+    if (this.len >= BELT_CAP) return false;
+    const d = (dir - this.rot + 4) & 3;
+    if (d === 2) return false;
+    if (d === 0 || this.side !== 0) return this.minItem >= ITEM_GAP - 1e-4;
+    return this.sideSlot() >= 0;
+  }
+
+  // A side feeder meets the belt mid-tile. Rather than needing a gap exactly there, it
+  // takes the earliest spot from the middle onwards that keeps the spacing, which packs the
+  // stream tightly so later merges still find room. Only forward of the middle, so it never
+  // crowds items still arriving from behind. Sets sideIdx to the insertion index; returns
+  // the position, or -1 if nothing fits.
+  sideSlot() {
+    const { ys, len } = this;
+    for (let k = 0; k <= len; k++) {
+      const y = Math.max(k > 0 ? ys[k - 1] + ITEM_GAP : 0, SIDE_MIN);
+      if (y <= SIDE_MAX && (k === len || y <= ys[k] - ITEM_GAP + 1e-4)) { this.sideIdx = k; return y; }
+    }
+    return -1;
+  }
+
+  // Loader access. Items are lifted off or dropped on at mid-tile like a side feeder.
+  peekItem(filter) {
+    for (let i = this.len - 1; i >= 0; i--) if (filter < 0 || this.ks[i] === filter) return i;
+    return -1;
+  }
+  takeAt(i) {
+    const { ys, xs, ks, oys } = this;
+    for (let j = i; j < this.len - 1; j++) { ys[j] = ys[j + 1]; xs[j] = xs[j + 1]; ks[j] = ks[j + 1]; oys[j] = oys[j + 1]; }
+    this.len--;
+    this.minItem = this.len ? ys[0] : 1;
+  }
+  canInsert() { return this.len < BELT_CAP && this.sideSlot() >= 0; }
+  insert(kind) {
+    const { ys, xs, ks, oys } = this;
+    const y = this.sideSlot(), idx = this.sideIdx;
+    for (let j = this.len; j > idx; j--) { ys[j] = ys[j - 1]; xs[j] = xs[j - 1]; ks[j] = ks[j - 1]; oys[j] = oys[j - 1]; }
+    ys[idx] = y; xs[idx] = 0; ks[idx] = kind; oys[idx] = 0.5 - y;
+    this.len++;
+    this.minItem = ys[0];
+  }
+
+  // Structural check: could this ever take an item from `dir`, ignoring momentary spacing?
+  canTake(dir) { return ((dir - this.rot + 4) & 3) !== 2; }
+
+  // `carry` is how far past its old tile's end the item already travelled this tick.
+  handle(dir, kind, lateral, carry = 0) {
+    const d = (dir - this.rot + 4) & 3;
+    const { ys, xs, ks, oys } = this;
+    let idx = 0, y = 0, x = 0;
+    if (d === 0 || this.side !== 0) {
+      x = d === 0 ? lateral : 0;
+      y = Math.min(carry, Math.max(0, this.minItem - ITEM_GAP));
+    } else {
+      y = this.sideSlot();
+      idx = this.sideIdx;
+      x = d === 1 ? -1 : 1;
+    }
+    for (let j = this.len; j > idx; j--) { ys[j] = ys[j - 1]; xs[j] = xs[j - 1]; ks[j] = ks[j - 1]; oys[j] = oys[j - 1]; }
+    ys[idx] = y; xs[idx] = x; ks[idx] = kind;
+    oys[idx] = (d === 0 || this.side !== 0) ? 0 : 0.5 - y;
+    this.len++;
+    if (y < this.minItem) this.minItem = y;
+  }
+
+  // Phase 1 of a tick: advance items. Phase 2 (update) hands the front item on,
+  // so an item never moves twice in one tick whatever the update order.
+  move(dt) {
+    const { ys, xs, oys } = this;
+    const moved = BELT_SPEED * dt;
+    const nextMax = this.aligned ? 1 - Math.max(ITEM_GAP - (this.next.minItem + moved), 0) : 1;
+    this.carry = 0;
+    for (let i = this.len - 1; i >= 0; i--) {
+      const ahead = i === this.len - 1 ? 100 : ys[i + 1];
+      const old = ys[i];
+      ys[i] += clamp(ahead - ITEM_GAP - ys[i], 0, moved);
+      if (ys[i] > nextMax) {
+        if (i === this.len - 1 && nextMax >= 1) this.carry = ys[i] - 1;
+        ys[i] = Math.max(nextMax, old);   // never slide backwards
+      }
+      xs[i] = approach(xs[i], 0, moved * 2);
+      oys[i] = approach(oys[i], 0, moved);
+    }
+    this.minItem = this.len ? ys[0] : 1;
+  }
+
+  update(dt) {
+    const i = this.len - 1;
+    if (i < 0 || this.ys[i] < 1 || !this.next || !this.next.accept(this.rot, this.ks[i])) return;
+    this.next.handle(this.rot, this.ks[i], this.xs[i], this.carry);
+    this.len--;
+    this.minItem = this.len ? this.ys[0] : 1;
+  }
+}
+
+// Passes items straight through; each direction has its own small queue.
+const JUNCTION_CAP = 4;
+class Junction extends Building {
+  constructor(x, y) {
+    super(x, y, 1, 1);
+    this.cnt = new Uint8Array(4);
+    this.ks = new Uint8Array(4 * JUNCTION_CAP);
+    this.age = new Float32Array(4 * JUNCTION_CAP);
+  }
+  get outputs() { return true; }
+  accept(dir, kind) {
+    const c = this.cnt[dir];
+    if (c >= JUNCTION_CAP || !cellAt(this.x + DX[dir], this.y + DY[dir])) return false;
+    return c === 0 || this.age[dir * JUNCTION_CAP + c - 1] >= GAP_TIME * 0.9;
+  }
+  handle(dir, kind) {
+    const i = dir * JUNCTION_CAP + this.cnt[dir]++;
+    this.ks[i] = kind;
+    this.age[i] = 0;
+  }
+  update(dt) {
+    for (let d = 0; d < 4; d++) {
+      const c = this.cnt[d];
+      if (!c) continue;
+      const base = d * JUNCTION_CAP;
+      for (let i = 0; i < c; i++) {
+        const limit = i === 0 ? CROSS_TIME : this.age[base + i - 1] - GAP_TIME;
+        this.age[base + i] = Math.min(this.age[base + i] + dt, limit);
+      }
+      if (this.age[base] >= CROSS_TIME) {
+        const t = cellAt(this.x + DX[d], this.y + DY[d]);
+        if (t && t.accept(d, this.ks[base])) {
+          t.handle(d, this.ks[base], 0);
+          for (let i = 1; i < c; i++) { this.ks[base + i - 1] = this.ks[base + i]; this.age[base + i - 1] = this.age[base + i]; }
+          this.cnt[d]--;
+        }
+      }
+    }
+  }
+}
+
+// Takes items from any side and hands them round-robin to whichever other
+// neighbours accept them. Each item travels in to the centre, then out.
+const ROUTER_CAP = 4, ROUTER_HALF = CROSS_TIME / 2;
+class Router extends Building {
+  constructor(x, y) {
+    super(x, y, 1, 1);
+    this.n = 0; this.rr = 0; this.sinceIn = 1;
+    this.ks = new Uint8Array(ROUTER_CAP);
+    this.age = new Float32Array(ROUTER_CAP);
+    this.inDir = new Uint8Array(ROUTER_CAP);
+    this.outDir = new Int8Array(ROUTER_CAP);
+    this.wait = new Float32Array(ROUTER_CAP);
+    this.blocked = new Float64Array(4);   // per output: sim time until which it is treated as jammed
+  }
+  get outputs() { return true; }
+  accept(dir, kind) { return this.n < ROUTER_CAP && this.sinceIn >= GAP_TIME * 0.9; }
+  handle(dir, kind) {
+    const i = this.n++;
+    this.ks[i] = kind; this.age[i] = 0; this.inDir[i] = dir; this.outDir[i] = -1; this.wait[i] = 0;
+    this.sinceIn = 0;
+  }
+  update(dt) {
+    this.sinceIn += dt;
+    for (let i = 0; i < this.n; i++) {
+      this.age[i] = Math.min(this.age[i] + dt, ROUTER_HALF * 2);
+      if (this.outDir[i] < 0 && this.age[i] >= ROUTER_HALF) {
+        this.choose(i);
+        if (this.outDir[i] < 0) this.age[i] = ROUTER_HALF;
+      }
+      if (this.outDir[i] >= 0 && this.age[i] >= ROUTER_HALF * 2) {
+        const d = this.outDir[i];
+        const b = cellAt(this.x + DX[d], this.y + DY[d]);
+        if (b && b.accept(d, this.ks[i])) {
+          b.handle(d, this.ks[i], 0);
+          for (let j = i + 1; j < this.n; j++) {
+            this.ks[j - 1] = this.ks[j]; this.age[j - 1] = this.age[j];
+            this.inDir[j - 1] = this.inDir[j]; this.outDir[j - 1] = this.outDir[j]; this.wait[j - 1] = this.wait[j];
+          }
+          this.n--; i--;
+        } else if ((this.wait[i] += dt) > 0.25) {
+          // Blocked for a while: if another way out is free, go back to the centre and take it.
+          this.wait[i] = 0;
+          this.blocked[d] = simTime + 3;
+          this.outDir[i] = -1;
+          this.choose(i, d);
+          if (this.outDir[i] < 0) this.outDir[i] = d; else if (this.outDir[i] !== d) this.age[i] = ROUTER_HALF;
+        }
+      }
+    }
+  }
+  // Prefer an output that can take the item right now, else any that structurally can.
+  // `skip` excludes a direction that is already known to be blocked.
+  choose(i, skip = -1) {
+    for (let pass = 0; pass < (skip < 0 ? 2 : 1); pass++) {
+      for (let t = 0; t < 4; t++) {
+        const d = (this.rr + t) & 3;
+        if (d === skip || d === ((this.inDir[i] + 2) & 3)) continue;
+        const b = cellAt(this.x + DX[d], this.y + DY[d]);
+        if (b && (pass === 0 ? b.accept(d, this.ks[i]) : this.blocked[d] <= simTime && b.canTake(d))) { this.outDir[i] = d; this.rr = (d + 1) & 3; return; }
+      }
+    }
+  }
+}
+
+// Buildings never push onto or pull from belts themselves; only loaders move goods.
+// A producing building keeps its output in an internal stock, capped at its max stack
+// (a placeholder here; the design tool will define it per building and material).
+const MINE_CAP = 20;
+class Mine extends Building {
+  constructor(x, y, kind) {
+    super(x, y, 2, 2);
+    this.kind = kind; this.charge = 0; this.stock = 0; this.spin = 0;
+  }
+  get hasOutput() { return true; }
+  update(dt) {
+    if (this.stock >= MINE_CAP) { this.charge = Math.min(this.charge, 1); return; }
+    this.spin += dt;
+    this.charge += dt * settings.mineRate;
+    while (this.charge >= 1 && this.stock < MINE_CAP) { this.charge -= 1; this.stock++; }
+  }
+  peek(filter) { return this.stock > 0 && (filter < 0 || filter === this.kind) ? this.kind : -1; }
+  take(kind) { this.stock--; }
+}
+
+// Slot-style storage, simplified: 9 slots of 20 shared by all kinds.
+const STORAGE_CAP = 180;
+class Storage extends Building {
+  constructor(x, y) {
+    super(x, y, 3, 3);
+    this.counts = [0, 0]; this.total = 0;
+  }
+  get hasInput() { return true; }
+  get hasOutput() { return true; }
+  canStore(kind) { return this.total < STORAGE_CAP; }
+  store(kind) { this.counts[kind]++; this.total++; }
+  peek(filter) {
+    if (filter >= 0) return this.counts[filter] > 0 ? filter : -1;
+    return this.counts[IRON] >= this.counts[COAL] ? (this.counts[IRON] ? IRON : -1) : COAL;
+  }
+  take(kind) { this.counts[kind]--; this.total--; }
+}
+
+// Moves items between a building and a belt; the only way goods cross that boundary.
+// The housing is a thin strip along the host's edge, inside the adjacent tile. That tile may
+// also hold a conveyor, but only one loader fits per tile. The arm runs straight out from the
+// strip and ends on a belt `k` tiles beyond the housing tile (k = 0..LOADER_REACH; 0 means the
+// belt in the housing tile itself). It passes over whatever is in between without touching it.
+// One item rides the arm at a time, so the rate limit is 1 / LOADER_TIME.
+const LOADER_TIME = 0.2, LOADER_REACH = 2;
+const STRIP = 0.28;   // strip thickness in tiles
+const LOAD = 0, UNLOAD = 1;   // LOAD: belt -> building; UNLOAD: building -> belt
+class Loader extends Building {
+  constructor(x, y, dir, k, host, mode, filter) {
+    super(x, y, 1, 1);
+    this.dir = dir; this.k = k; this.host = host; this.mode = mode; this.filter = filter;
+    this.kind = -1; this.t = 0;
+    this.fx = 0; this.fy = 0; this.tx = 0; this.ty = 0;   // path of the carried item (tile units)
+  }
+  get ex() { return this.x + DX[this.dir] * this.k; }
+  get ey() { return this.y + DY[this.dir] * this.k; }
+  get busy() { return this.kind >= 0; }
+  belt() { const b = cellAt(this.ex, this.ey); return b instanceof Belt ? b : null; }
+  attached() { return cellAt(this.x - DX[this.dir], this.y - DY[this.dir]) === this.host; }
+
+  update(dt) {
+    const wasIdle = this.kind < 0;
+    this.t += dt;
+    if (!wasIdle && this.t >= LOADER_TIME) {
+      if (this.deliver()) { this.t -= LOADER_TIME; this.kind = -1; } else this.t = LOADER_TIME;
+    }
+    if (this.kind < 0) {
+      if (wasIdle) this.t = 0;
+      if (!this.pick()) this.t = 0;
+    }
+  }
+
+  pick() {
+    const belt = this.belt();
+    if (!belt || !this.attached()) return false;
+    const edgeX = this.x + .5 - DX[this.dir] * (.5 - STRIP / 2), edgeY = this.y + .5 - DY[this.dir] * (.5 - STRIP / 2);
+    const endX = this.ex + .5, endY = this.ey + .5;
+    if (this.mode === LOAD) {
+      const i = belt.peekItem(this.filter);
+      if (i < 0) return false;
+      const kind = belt.ks[i];
+      if (!this.host.hasInput || !this.host.canStore(kind)) return false;
+      const along = belt.ys[i] + belt.oys[i] - .5;
+      this.fx = belt.x + .5 + (belt.side === 0 ? along * DX[belt.rot] : 0);
+      this.fy = belt.y + .5 + (belt.side === 0 ? along * DY[belt.rot] : 0);
+      this.tx = edgeX; this.ty = edgeY;
+      belt.takeAt(i);
+      this.kind = kind;
+      return true;
+    }
+    if (!this.host.hasOutput || !belt.canInsert()) return false;
+    const kind = this.host.peek(this.filter);
+    if (kind < 0) return false;
+    this.host.take(kind);
+    this.fx = edgeX; this.fy = edgeY; this.tx = endX; this.ty = endY;
+    this.kind = kind;
+    return true;
+  }
+
+  deliver() {
+    const belt = this.belt();
+    if (!belt || !this.attached()) return false;
+    if (this.mode === LOAD) {
+      if (!this.host.canStore(this.kind)) return false;
+      this.host.store(this.kind);
+      return true;
+    }
+    if (!belt.canInsert()) return false;
+    belt.insert(this.kind);
+    return true;
+  }
+}
+
+class Hub extends Building {
+  constructor(x, y) {
+    super(x, y, 6, 6);
+    this.counts = [0, 0];
+    this.buckets = new Float32Array(5);
+    this.cur = 0; this.sinceIn = 9;
+  }
+  get hasInput() { return true; }   // can be loaded into; its contents are not unloadable
+  canStore() { return true; }
+  store(kind) { this.counts[kind]++; this.buckets[this.cur]++; this.sinceIn = 0; }
+  update(dt) {
+    this.sinceIn += dt;
+    const s = Math.floor(simTime) % 5;
+    if (s !== this.cur) { this.cur = s; this.buckets[s] = 0; }
+  }
+  rate() {
+    let sum = 0;
+    for (let i = 0; i < 5; i++) if (i !== this.cur) sum += this.buckets[i];
+    return sum / 4;
+  }
+}
+
+function relinkAll() { for (const b of buildings) b.relink(); }
+function forCells(b, fn) { for (let j = 0; j < b.h; j++) for (let i = 0; i < b.w; i++) fn((b.y + j) * COLS + b.x + i); }
+
+function canPlace(x, y, w, h) {
+  if (x < 0 || y < 0 || x + w > COLS || y + h > ROWS) return false;
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) if (grid[(y + j) * COLS + x + i] || loaderGrid[(y + j) * COLS + x + i]) return false;
+  return true;
+}
+function addBuilding(b) {
+  if (b instanceof Loader) loaderGrid[b.y * COLS + b.x] = b;
+  else forCells(b, i => { grid[i] = b; });
+  buildings.push(b);
+  relinkAll();
+  return b;
+}
+function removeBuilding(b) {
+  if (b instanceof Hub) return;
+  if (b instanceof Loader) loaderGrid[b.y * COLS + b.x] = null;
+  else forCells(b, i => { grid[i] = null; });
+  buildings.splice(buildings.indexOf(b), 1);
+  for (const o of buildings.filter(o => o instanceof Loader && o.host === b)) removeBuilding(o);
+  relinkAll();
+}
+function setBelt(x, y, rot) {
+  const b = cellAt(x, y);
+  if (b instanceof Belt) { b.rot = rot; relinkAll(); return b; }
+  return b ? null : addBuilding(new Belt(x, y, rot));
+}
+const loaderAt = (x, y) => (x < 0 || y < 0 || x >= COLS || y >= ROWS) ? null : loaderGrid[y * COLS + x];
+const isConveyor = b => b instanceof Belt || b instanceof Junction || b instanceof Router;
+
+// Where a loader strip could go for `mode`: a tile with no loader whose only occupant (if any)
+// is a conveyor, touching a building that can take (LOAD) or give (UNLOAD) goods.
+// Returns { dir, host } (dir points away from the host) or null.
+function loaderSpot(x, y, mode) {
+  if (x < 0 || y < 0 || x >= COLS || y >= ROWS || loaderAt(x, y)) return null;
+  const here = cellAt(x, y);
+  if (here && !isConveyor(here)) return null;
+  for (let d = 0; d < 4; d++) {
+    const host = cellAt(x - DX[d], y - DY[d]);
+    if (host && !isConveyor(host) && (mode === LOAD ? host.hasInput : host.hasOutput)) return { dir: d, host };
+  }
+  return null;
+}
+// Distance (0..LOADER_REACH) from housing (hx, hy) along `dir` to the belt at (tx, ty); -1 if
+// it is not a belt on that line within reach.
+function loaderReach(hx, hy, dir, tx, ty) {
+  for (let k = 0; k <= LOADER_REACH; k++) {
+    if (hx + DX[dir] * k === tx && hy + DY[dir] * k === ty) return cellAt(tx, ty) instanceof Belt ? k : -1;
+  }
+  return -1;
+}
+function addLoader(x, y, k, mode, filter) {
+  const spot = loaderSpot(x, y, mode);
+  if (!spot || loaderReach(x, y, spot.dir, x + DX[spot.dir] * k, y + DY[spot.dir] * k) < 0) return null;
+  return addBuilding(new Loader(x, y, spot.dir, k, spot.host, mode, filter));
+}
+
+const lineBelts = (x0, y0, x1, y1) => {
+  const rot = x1 > x0 ? 0 : x1 < x0 ? 2 : y1 > y0 ? 1 : 3;
+  const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+  for (let i = 0; i <= n; i++) setBelt(x0 + DX[rot] * i, y0 + DY[rot] * i, rot);
+};
+
+function loadLoaderDemo() {
+  clearWorld();
+  const hub = addBuilding(new Hub(26, 1));
+  const line = lineBelts;
+  addBuilding(new Mine(2, 3, IRON));
+  line(4, 3, 25, 3);
+  addLoader(4, 3, 0, UNLOAD, -1);      // mine -> belt, sharing the belt's first tile
+  addLoader(25, 3, 0, LOAD, -1);       // belt -> hub
+  const store = addBuilding(new Storage(12, 5));
+  store.counts[IRON] = 40; store.total = 40;
+  addLoader(13, 4, 1, LOAD, -1);       // belt -> storage, belt one tile beyond the strip
+  addBuilding(new Mine(15, 10, COAL));
+  line(16, 9, 16, 7); setBelt(16, 6, 0);
+  addLoader(16, 9, 0, UNLOAD, -1);
+  line(17, 6, 23, 6);
+  addLoader(15, 6, 2, UNLOAD, -1);     // storage -> belt; the arm passes over the belt at (16, 6)
+  addBuilding(new Router(24, 6));
+  setBelt(25, 6, 0); setBelt(24, 5, 0); setBelt(25, 5, 0);
+  addLoader(25, 6, 0, LOAD, -1);
+  addLoader(25, 5, 0, LOAD, -1);
+  return hub;
+}
+
+function clearWorld() {
+  grid.fill(null);
+  loaderGrid.fill(null);
+  buildings.length = 0;
+  simTime = 0;
+}
+function step(dt) {
+  simTime += dt;
+  for (const b of buildings) if (b instanceof Belt) b.move(dt);
+  for (const b of buildings) b.update(dt);
+}
+
+function loadDemo() {
+  clearWorld();
+  addBuilding(new Hub(32, 9));
+  const line = lineBelts;
+  const replace = b => { const o = cellAt(b.x, b.y); if (o) removeBuilding(o); addBuilding(b); };
+
+  addBuilding(new Mine(2, 2, IRON));
+  line(4, 3, 12, 3); line(12, 3, 12, 11); line(12, 11, 29, 11);
+  addLoader(4, 3, 0, UNLOAD, -1);
+  addBuilding(new Mine(2, 8, COAL));
+  line(4, 8, 11, 8);
+  addLoader(4, 8, 0, UNLOAD, -1);
+  addBuilding(new Mine(2, 14, IRON));
+  line(4, 14, 11, 14);
+  addLoader(4, 14, 0, UNLOAD, -1);
+  addBuilding(new Router(12, 14));
+  line(12, 13, 12, 12); line(13, 14, 31, 14);
+  addLoader(31, 14, 0, LOAD, -1);
+  // the busy row-11 line splits at a router so two hub loaders can share it
+  addBuilding(new Router(30, 11));
+  setBelt(31, 11, 0); setBelt(30, 10, 0); setBelt(31, 10, 0);
+  addLoader(31, 11, 0, LOAD, -1);
+  addLoader(31, 10, 0, LOAD, -1);
+  addBuilding(new Mine(21, 2, COAL));
+  line(22, 4, 22, 19); line(22, 19, 34, 19); line(34, 19, 34, 15);
+  addLoader(22, 4, 0, UNLOAD, -1);
+  addLoader(34, 15, 0, LOAD, -1);
+  replace(new Junction(22, 11));
+  replace(new Junction(22, 14));
+}
+
+if (typeof module !== "undefined") {
+  module.exports = { grid, buildings, settings, Belt, Junction, Router, Mine, Hub, Storage, Loader, addBuilding, removeBuilding, addLoader, loaderAt, setBelt, step, loadDemo, loadLoaderDemo, clearWorld, cellAt, DT, IRON, COAL, LOAD, UNLOAD };
+}
+
+// ---------------------------------------------------------------------------
+// Rendering and input. Everything is drawn from code, no image assets.
+// ---------------------------------------------------------------------------
+if (typeof document !== "undefined") {
+  const BED = "#2b2f29", RAIL = "#565b4c", RAIL_HI = "#7a8068", CHEV = "#3f453a";
+  const ITEM_COLORS = [{ fill: "#8d9bab", edge: "#4a5563", shine: "#d0d9e2" }, { fill: "#2b2b2e", edge: "#0f0f10", shine: "#767683" }];
+  const GOLD = "#efbd64";
+  const TAU = Math.PI * 2;
+
+  const canvas = document.querySelector("#map");
+  const ctx = canvas.getContext("2d");
+  const DPR = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = COLS * TILE * DPR;
+  canvas.height = ROWS * TILE * DPR;
+
+  const groundCanvas = document.createElement("canvas");
+  groundCanvas.width = COLS * TILE; groundCanvas.height = ROWS * TILE;
+  {
+    const g = groundCanvas.getContext("2d");
+    g.fillStyle = "#3a4531"; g.fillRect(0, 0, groundCanvas.width, groundCanvas.height);
+    let s = 7;
+    const rnd = () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296;
+    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+      g.fillStyle = `rgba(${rnd() < .5 ? "255,255,255" : "0,0,0"},${(rnd() * .06).toFixed(3)})`;
+      g.fillRect(x * TILE, y * TILE, TILE, TILE);
+    }
+    g.strokeStyle = "rgba(0,0,0,.14)"; g.lineWidth = 1; g.beginPath();
+    for (let x = 0; x <= COLS; x++) { g.moveTo(x * TILE + .5, 0); g.lineTo(x * TILE + .5, ROWS * TILE); }
+    for (let y = 0; y <= ROWS; y++) { g.moveTo(0, y * TILE + .5); g.lineTo(COLS * TILE, y * TILE + .5); }
+    g.stroke();
+  }
+
+  const sprites = ITEM_COLORS.map((c, k) => {
+    const cv = document.createElement("canvas");
+    cv.width = cv.height = 32;
+    const g = cv.getContext("2d");
+    const poly = [[16, 6], [24, 10], [26, 18], [19, 25], [10, 24], [6, 15], [9, 9]];
+    const path = (dx, dy) => { g.beginPath(); poly.forEach(([x, y], i) => i ? g.lineTo(x + dx, y + dy) : g.moveTo(x + dx, y + dy)); g.closePath(); };
+    g.fillStyle = "rgba(0,0,0,.35)"; path(1.5, 2.5); g.fill();
+    path(0, 0); g.fillStyle = c.fill; g.fill();
+    g.lineWidth = 2; g.lineJoin = "round"; g.strokeStyle = c.edge; g.stroke();
+    g.fillStyle = c.shine; g.beginPath(); g.moveTo(11, 11); g.lineTo(17, 8); g.lineTo(21, 12); g.lineTo(14, 15); g.closePath(); g.fill();
+    return cv;
+  });
+  const ITEM_PX = 0.4 * TILE;
+  const drawItem = (k, wx, wy) => ctx.drawImage(sprites[k], (wx * TILE) - ITEM_PX / 2, (wy * TILE) - ITEM_PX / 2, ITEM_PX, ITEM_PX);
+
+  // Belt-local frame: +x along travel, +y to the belt's right. Curves are drawn
+  // in a canonical frame entered from the -y side; the +y case is mirrored.
+  function localToWorld(b, lx, ly, out) {
+    const r = b.rot, r2 = (r + 1) & 3;
+    out[0] = b.x + .5 + lx * DX[r] + ly * DX[r2];
+    out[1] = b.y + .5 + lx * DY[r] + ly * DY[r2];
+  }
+  const pt = [0, 0];
+
+  function chevronPoint(curved, u, v, out) {
+    if (!curved) { out[0] = u - .5; out[1] = v; return; }
+    const th = Math.PI - u * Math.PI / 2, r = .5 + v;
+    out[0] = .5 + r * Math.cos(th); out[1] = -.5 + r * Math.sin(th);
+  }
+
+  Belt.prototype.draw = function (phase) {
+    const curved = this.side !== 0;
+    ctx.save();
+    ctx.translate((this.x + .5) * TILE, (this.y + .5) * TILE);
+    ctx.rotate(this.rot * Math.PI / 2);
+    ctx.scale(TILE, TILE);
+    ctx.beginPath(); ctx.rect(-.5, -.5, 1, 1); ctx.clip();
+    if (this.side > 0) ctx.scale(1, -1);
+    if (!curved) {
+      ctx.fillStyle = BED; ctx.fillRect(-.5, -.42, 1, .84);
+      ctx.fillStyle = RAIL; ctx.fillRect(-.5, -.5, 1, .08); ctx.fillRect(-.5, .42, 1, .08);
+      ctx.fillStyle = RAIL_HI; ctx.fillRect(-.5, -.5, 1, .02); ctx.fillRect(-.5, .42, 1, .02);
+    } else {
+      const a0 = Math.PI / 2, a1 = Math.PI;
+      ctx.strokeStyle = BED; ctx.lineWidth = .84;
+      ctx.beginPath(); ctx.arc(.5, -.5, .5, a0, a1); ctx.stroke();
+      ctx.strokeStyle = RAIL; ctx.lineWidth = .08;
+      ctx.beginPath(); ctx.arc(.5, -.5, .04, a0, a1); ctx.stroke();
+      ctx.beginPath(); ctx.arc(.5, -.5, .96, a0, a1); ctx.stroke();
+      ctx.strokeStyle = RAIL_HI; ctx.lineWidth = .02;
+      ctx.beginPath(); ctx.arc(.5, -.5, .99, a0, a1); ctx.stroke();
+    }
+    ctx.strokeStyle = CHEV; ctx.lineWidth = .07; ctx.lineJoin = "round"; ctx.lineCap = "round";
+    ctx.beginPath();
+    for (let u = -.5 + phase; u < 1.5; u += .5) {
+      chevronPoint(curved, u - .1, -.32, pt); ctx.moveTo(pt[0], pt[1]);
+      chevronPoint(curved, u + .08, 0, pt); ctx.lineTo(pt[0], pt[1]);
+      chevronPoint(curved, u - .1, .32, pt); ctx.lineTo(pt[0], pt[1]);
+    }
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  Belt.prototype.drawItems = function () {
+    const curved = this.side !== 0;
+    for (let i = 0; i < this.len; i++) {
+      let lx, ly;
+      if (!curved) { lx = this.ys[i] + this.oys[i] - .5; ly = this.xs[i] * .5; }
+      else {
+        const th = Math.PI - this.ys[i] * Math.PI / 2;
+        lx = .5 + .5 * Math.cos(th); ly = -.5 + .5 * Math.sin(th);
+        if (this.side > 0) ly = -ly;
+      }
+      localToWorld(this, lx, ly, pt);
+      drawItem(this.ks[i], pt[0], pt[1]);
+    }
+  };
+
+  function drawPlate(b) {
+    ctx.fillStyle = RAIL; ctx.fillRect(b.x * TILE, b.y * TILE, TILE, TILE);
+    ctx.fillStyle = RAIL_HI; ctx.fillRect(b.x * TILE, b.y * TILE, TILE, 1.5);
+  }
+
+  Junction.prototype.draw = function () {
+    drawPlate(this);
+    const cx = (this.x + .5) * TILE, cy = (this.y + .5) * TILE;
+    ctx.fillStyle = BED;
+    ctx.fillRect(cx - TILE / 2, cy - .42 * TILE, TILE, .84 * TILE);
+    ctx.fillRect(cx - .42 * TILE, cy - TILE / 2, .84 * TILE, TILE);
+    ctx.strokeStyle = GOLD; ctx.globalAlpha = .7; ctx.lineWidth = 2; ctx.lineJoin = "round";
+    ctx.beginPath(); ctx.moveTo(cx, cy - 6); ctx.lineTo(cx + 6, cy); ctx.lineTo(cx, cy + 6); ctx.lineTo(cx - 6, cy); ctx.closePath(); ctx.stroke();
+    ctx.globalAlpha = 1;
+  };
+  Junction.prototype.drawItems = function () {
+    for (let d = 0; d < 4; d++) for (let i = 0; i < this.cnt[d]; i++) {
+      const u = this.age[d * JUNCTION_CAP + i] / CROSS_TIME - .5;
+      drawItem(this.ks[d * JUNCTION_CAP + i], this.x + .5 + DX[d] * u, this.y + .5 + DY[d] * u);
+    }
+  };
+
+  Router.prototype.draw = function () {
+    drawPlate(this);
+    const cx = (this.x + .5) * TILE, cy = (this.y + .5) * TILE;
+    ctx.fillStyle = BED; ctx.beginPath(); ctx.arc(cx, cy, .44 * TILE, 0, TAU); ctx.fill();
+    ctx.fillStyle = RAIL_HI;
+    for (let d = 0; d < 4; d++) {
+      const ax = DX[d], ay = DY[d];
+      ctx.beginPath();
+      ctx.moveTo(cx + ax * 12, cy + ay * 12);
+      ctx.lineTo(cx + ax * 6 - ay * 5, cy + ay * 6 + ax * 5);
+      ctx.lineTo(cx + ax * 6 + ay * 5, cy + ay * 6 - ax * 5);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.strokeStyle = GOLD; ctx.globalAlpha = .7; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, cy, 4, 0, TAU); ctx.stroke(); ctx.globalAlpha = 1;
+  };
+  Router.prototype.drawItems = function () {
+    for (let i = 0; i < this.n; i++) {
+      const a = this.age[i];
+      let x = this.x + .5, y = this.y + .5;
+      if (a < ROUTER_HALF) {
+        const d = this.inDir[i], k = .5 * (1 - a / ROUTER_HALF);
+        x -= DX[d] * k; y -= DY[d] * k;
+      } else if (this.outDir[i] >= 0) {
+        const d = this.outDir[i], k = .5 * (a - ROUTER_HALF) / ROUTER_HALF;
+        x += DX[d] * k; y += DY[d] * k;
+      }
+      drawItem(this.ks[i], x, y);
+    }
+  };
+
+  const rr = (x, y, w, h, r) => { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); };
+  Mine.prototype.draw = function () {
+    const px = this.x * TILE, py = this.y * TILE, s = 2 * TILE, cx = px + TILE, cy = py + TILE;
+    const col = ITEM_COLORS[this.kind].fill;
+    rr(px + 2, py + 2, s - 4, s - 4, 8); ctx.fillStyle = "#363c32"; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = RAIL; ctx.stroke();
+    ctx.fillStyle = "#1f221c"; ctx.beginPath(); ctx.arc(cx, cy, TILE * .68, 0, TAU); ctx.fill();
+    ctx.strokeStyle = col; ctx.lineWidth = 5; ctx.lineCap = "round";
+    const a0 = this.spin * 3;
+    for (let i = 0; i < 4; i++) {
+      const a = a0 + i * Math.PI / 2;
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(a) * TILE * .52, cy + Math.sin(a) * TILE * .52); ctx.stroke();
+    }
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(cx, cy, 5, 0, TAU); ctx.fill();
+    // output stock gauge along the bottom; full means the mine has stopped
+    const gx = px + 9, gy = py + s - 8, gw = s - 18;
+    ctx.fillStyle = "#171a17"; ctx.fillRect(gx, gy, gw, 4);
+    ctx.fillStyle = this.stock >= MINE_CAP ? "#e27b69" : col; ctx.fillRect(gx, gy, gw * this.stock / MINE_CAP, 4);
+  };
+
+  Hub.prototype.draw = function () {
+    const px = this.x * TILE, py = this.y * TILE, s = 6 * TILE, cx = px + s / 2, cy = py + s / 2;
+    rr(px + 2, py + 2, s - 4, s - 4, 12); ctx.fillStyle = "#3d4033"; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = "#8a7a52"; ctx.stroke();
+    rr(px + 16, py + 16, s - 32, s - 32, 10); ctx.fillStyle = "#2a2d26"; ctx.fill();
+    const glow = Math.max(0, 1 - this.sinceIn * 4);
+    ctx.fillStyle = "#1d201d"; ctx.beginPath(); ctx.arc(cx, cy, TILE * 1.5, 0, TAU); ctx.fill();
+    ctx.lineWidth = 3 + glow * 3; ctx.strokeStyle = GOLD; ctx.globalAlpha = .55 + glow * .45; ctx.stroke(); ctx.globalAlpha = 1;
+    ctx.fillStyle = GOLD; ctx.font = "700 20px 'Segoe UI', sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText("HUB", cx, cy);
+  };
+
+  Storage.prototype.draw = function () {
+    const px = this.x * TILE, py = this.y * TILE, s = 3 * TILE;
+    rr(px + 2, py + 2, s - 4, s - 4, 8); ctx.fillStyle = "#4a4332"; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = "#8a7a52"; ctx.stroke();
+    rr(px + 10, py + 10, s - 20, s - 20, 5); ctx.fillStyle = "#2a2d26"; ctx.fill();
+    ctx.strokeStyle = "#5c5440"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(px + 10, py + s / 2); ctx.lineTo(px + s - 10, py + s / 2); ctx.moveTo(px + s / 2, py + 10); ctx.lineTo(px + s / 2, py + s - 10); ctx.stroke();
+    // fill gauge
+    const gx = px + 14, gy = py + s - 20, gw = s - 28;
+    ctx.fillStyle = "#171a17"; ctx.fillRect(gx, gy, gw, 6);
+    let off = 0;
+    for (let k = 0; k < 2; k++) {
+      const w = gw * this.counts[k] / STORAGE_CAP;
+      ctx.fillStyle = ITEM_COLORS[k].fill; ctx.fillRect(gx + off, gy, w, 6); off += w;
+    }
+    ctx.font = "600 11px 'Segoe UI', sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+    for (let k = 0; k < 2; k++) {
+      const ix = px + 18, iy = py + 22 + k * 20;
+      ctx.drawImage(sprites[k], ix - 2, iy - 9, 18, 18);
+      ctx.fillStyle = "#e8e4d8"; ctx.fillText(String(this.counts[k]), ix + 20, iy);
+    }
+  };
+
+  const LOADER = { body: "#2c4a4c", edge: "#5fb3a8", dark: "#183032", glow: "#8fe3d4" };
+  const FILTER_COLORS = ["#8d9bab", "#2b2b2e"];
+
+  // Local frame for a loader: origin at its tile centre, +x pointing away from the host.
+  const loaderFrame = l => { ctx.translate((l.x + .5) * TILE, (l.y + .5) * TILE); ctx.rotate(l.dir * Math.PI / 2); };
+
+  // The strip along the host's edge, inside the housing tile (a belt may share the tile).
+  Loader.prototype.draw = function () {
+    ctx.save(); loaderFrame(this);
+    const x0 = -.5 * TILE, w = STRIP * TILE, h = .74 * TILE;
+    rr(x0, -h / 2, w, h, 3); ctx.fillStyle = LOADER.body; ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = this.attached() && this.belt() ? LOADER.edge : "#e27b69"; ctx.stroke();
+    // flow arrow: away from the host when unloading, towards it when loading
+    ctx.save(); ctx.translate(x0 + w / 2, 0); if (this.mode === LOAD) ctx.rotate(Math.PI);
+    ctx.fillStyle = this.busy ? LOADER.glow : LOADER.edge;
+    ctx.beginPath(); ctx.moveTo(3.5, 0); ctx.lineTo(-2.5, -4.5); ctx.lineTo(-2.5, 4.5); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    // filter dot (hollow = any item)
+    ctx.beginPath(); ctx.arc(x0 + w / 2, -h / 2 + 3.5, 2.3, 0, TAU);
+    ctx.lineWidth = 1; ctx.strokeStyle = "#e8e4d8";
+    if (this.filter >= 0) { ctx.fillStyle = FILTER_COLORS[this.filter]; ctx.fill(); }
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  // The arm: drawn above belts and their items, from the strip's outer face to the end belt.
+  // Dashes run from source to destination while an item is riding.
+  Loader.prototype.drawOver = function () {
+    const a = (-.5 + STRIP) * TILE, e = this.k * TILE;
+    const fwd = this.mode === UNLOAD;
+    ctx.save(); loaderFrame(this);
+    ctx.lineCap = "round";
+    if (this.k > 0) for (const s of [-1, 1]) {
+      ctx.strokeStyle = LOADER.dark; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(a, 6 * s); ctx.lineTo(e, 6 * s); ctx.stroke();
+      ctx.strokeStyle = LOADER.edge; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(a, 6 * s); ctx.lineTo(e, 6 * s); ctx.stroke();
+    }
+    ctx.strokeStyle = this.busy ? LOADER.glow : LOADER.edge; ctx.globalAlpha = this.busy ? .9 : .35; ctx.lineWidth = 2;
+    ctx.setLineDash([6, 8]); ctx.lineDashOffset = this.busy ? -simTime * 90 : 0;
+    ctx.beginPath(); ctx.moveTo(fwd ? a : e, 0); ctx.lineTo(fwd ? e : a, 0); ctx.stroke();
+    ctx.setLineDash([]); ctx.globalAlpha = 1;
+    // end clamp on the belt
+    ctx.translate(e, 0);
+    ctx.strokeStyle = LOADER.glow; ctx.lineWidth = 2.5; ctx.lineJoin = "round";
+    ctx.beginPath(); ctx.moveTo(-8, -12); ctx.lineTo(-8, -14); ctx.lineTo(8, -14); ctx.lineTo(8, -12);
+    ctx.moveTo(-8, 12); ctx.lineTo(-8, 14); ctx.lineTo(8, 14); ctx.lineTo(8, 12); ctx.stroke();
+    ctx.restore();
+    if (this.busy) {
+      const p = Math.min(1, this.t / LOADER_TIME);
+      const x = this.fx + (this.tx - this.fx) * p, y = this.fy + (this.ty - this.fy) * p;
+      ctx.fillStyle = "rgba(0,0,0,.3)"; ctx.beginPath(); ctx.arc(x * TILE + 2, y * TILE + 4, 6, 0, TAU); ctx.fill();
+      drawItem(this.kind, x, y);
+    }
+  };
+
+  // --- input ---------------------------------------------------------------
+  const state = { tool: "belt", rot: 0, hover: null, down: null, last: null, paused: false, lmode: LOAD, lfilter: -1, pending: null };
+  const toolButtons = [...document.querySelectorAll("[data-tool]")];
+  const toolOrder = ["belt", "junction", "router", "iron", "coal", "erase", "storage", "loader"];
+  const selectTool = t => { state.tool = t; state.pending = null; toolButtons.forEach(b => b.classList.toggle("on", b.dataset.tool === t)); };
+  toolButtons.forEach(b => b.addEventListener("click", () => selectTool(b.dataset.tool)));
+  selectTool("belt");
+
+  const FILTER_NAMES = ["Any item", "Iron ore", "Coal"];
+  const lmodeButton = document.querySelector("#lmode"), lfilterButton = document.querySelector("#lfilter");
+  const refreshLoaderButtons = () => {
+    lmodeButton.lastElementChild.textContent = state.lmode === LOAD ? "Belt → building" : "Building → belt";
+    lfilterButton.lastElementChild.textContent = FILTER_NAMES[state.lfilter + 1];
+  };
+  const flipMode = () => { state.lmode = state.lmode === LOAD ? UNLOAD : LOAD; refreshLoaderButtons(); };
+  const cycleFilter = () => { state.lfilter = state.lfilter >= 1 ? -1 : state.lfilter + 1; refreshLoaderButtons(); };
+  lmodeButton.addEventListener("click", flipMode);
+  lfilterButton.addEventListener("click", cycleFilter);
+  refreshLoaderButtons();
+
+  const rateInput = document.querySelector("#rate");
+  rateInput.addEventListener("input", () => {
+    settings.mineRate = +rateInput.value;
+    document.querySelector("#rateVal").textContent = rateInput.value;
+  });
+  const pauseButton = document.querySelector("#pause");
+  const togglePause = () => { state.paused = !state.paused; pauseButton.classList.toggle("on", state.paused); };
+  pauseButton.addEventListener("click", togglePause);
+  document.querySelector("#demo").addEventListener("click", loadDemo);
+  document.querySelector("#loaderDemo").addEventListener("click", loadLoaderDemo);
+  document.querySelector("#clear").addEventListener("click", () => { clearWorld(); addBuilding(new Hub(32, 9)); });
+
+  window.addEventListener("keydown", e => {
+    if (e.key >= "1" && e.key <= "8") selectTool(toolOrder[+e.key - 1]);
+    else if (e.key === "r" || e.key === "R") state.rot = (state.rot + (e.shiftKey ? 3 : 1)) & 3;
+    else if (e.key === "t" || e.key === "T") flipMode();
+    else if (e.key === "f" || e.key === "F") cycleFilter();
+    else if (e.key === "Escape") state.pending = null;
+    else if (e.key === " ") { e.preventDefault(); togglePause(); }
+  });
+
+  const cellFromEvent = e => {
+    const r = canvas.getBoundingClientRect();
+    return [Math.floor((e.clientX - r.left) * COLS / r.width), Math.floor((e.clientY - r.top) * ROWS / r.height)];
+  };
+  const inBounds = (x, y) => x >= 0 && y >= 0 && x < COLS && y < ROWS;
+  const isTransport = isConveyor;
+
+  function applyTool(tool, x, y, dir, first) {
+    if (!inBounds(x, y)) return;
+    const here = cellAt(x, y);
+    if (tool === "erase") {
+      const l = loaderAt(x, y);
+      if (l) removeBuilding(l);
+      if (here) removeBuilding(here);
+      return;
+    }
+    if (tool === "belt") {
+      if (dir !== null) {
+        state.rot = dir;
+        const prev = cellAt(state.last[0], state.last[1]);
+        if (prev instanceof Belt) { prev.rot = dir; }
+      }
+      if (here && !isTransport(here)) return;
+      if (here && !(here instanceof Belt)) removeBuilding(here);
+      setBelt(x, y, state.rot);
+      relinkAll();
+      return;
+    }
+    if (tool === "junction" || tool === "router") {
+      const Type = tool === "junction" ? Junction : Router;
+      if (here instanceof Type) return;
+      if (here && !isTransport(here)) return;
+      if (here) removeBuilding(here);
+      addBuilding(new Type(x, y));
+      return;
+    }
+    if (tool === "storage") {
+      if (first && canPlace(x - 1, y - 1, 3, 3)) addBuilding(new Storage(x - 1, y - 1));
+      return;
+    }
+    if (tool === "loader") { if (first) placeLoader(x, y); return; }
+    if (first && canPlace(x, y, 2, 2)) addBuilding(new Mine(x, y, tool === "iron" ? IRON : COAL));
+  }
+
+  // Two clicks: the start tile (against a building that can take or give goods, a conveyor may
+  // already be on it), then a belt up to LOADER_REACH tiles further out in a straight line, or
+  // on the start tile itself.
+  function placeLoader(x, y) {
+    const existing = loaderAt(x, y);
+    if (!state.pending && existing) {
+      if (state.lmode === LOAD ? existing.host.hasInput : existing.host.hasOutput) { existing.mode = state.lmode; existing.filter = state.lfilter; }
+      return;
+    }
+    const p = state.pending;
+    if (p) {
+      const k = loaderReach(p.x, p.y, p.dir, x, y);
+      if (k >= 0 && loaderSpot(p.x, p.y, state.lmode)) { addLoader(p.x, p.y, k, state.lmode, state.lfilter); state.pending = null; return; }
+    }
+    const spot = loaderSpot(x, y, state.lmode);
+    state.pending = spot ? { x, y, dir: spot.dir, host: spot.host } : null;
+  }
+
+  function strokeTo(tx, ty) {
+    const tool = state.down;
+    if (!state.last) { applyTool(tool, tx, ty, null, true); state.last = [tx, ty]; return; }
+    while (state.last[0] !== tx || state.last[1] !== ty) {
+      const [lx, ly] = state.last;
+      const stepX = Math.abs(tx - lx) >= Math.abs(ty - ly);
+      const nx = lx + (stepX ? Math.sign(tx - lx) : 0), ny = ly + (stepX ? 0 : Math.sign(ty - ly));
+      const dir = nx > lx ? 0 : nx < lx ? 2 : ny > ly ? 1 : 3;
+      applyTool(tool, nx, ny, dir, false);
+      state.last = [nx, ny];
+    }
+  }
+
+  canvas.addEventListener("contextmenu", e => e.preventDefault());
+  canvas.addEventListener("pointerdown", e => {
+    canvas.setPointerCapture(e.pointerId);
+    if (e.button === 2 && state.pending) { state.pending = null; return; }
+    state.down = e.button === 2 ? "erase" : state.tool;
+    state.last = null;
+    const [x, y] = cellFromEvent(e);
+    strokeTo(x, y);
+  });
+  canvas.addEventListener("pointermove", e => {
+    const [x, y] = cellFromEvent(e);
+    state.hover = inBounds(x, y) ? [x, y] : null;
+    if (state.down) strokeTo(x, y);
+  });
+  canvas.addEventListener("pointerleave", () => { state.hover = null; });
+  canvas.addEventListener("pointerup", () => { state.down = null; state.last = null; });
+
+  // --- frame loop ----------------------------------------------------------
+  const statsEl = document.querySelector("#stats");
+  const hubOf = () => buildings.find(b => b instanceof Hub);
+
+  function drawGhost() {
+    if (!state.hover) return;
+    const [x, y] = state.hover, tool = state.tool;
+    ctx.save();
+    if (tool === "erase") {
+      ctx.strokeStyle = "#e27b69"; ctx.lineWidth = 2; ctx.strokeRect(x * TILE + 1, y * TILE + 1, TILE - 2, TILE - 2);
+    } else if (tool === "iron" || tool === "coal") {
+      ctx.fillStyle = canPlace(x, y, 2, 2) ? "rgba(159,199,117,.35)" : "rgba(226,123,105,.35)";
+      ctx.fillRect(x * TILE, y * TILE, 2 * TILE, 2 * TILE);
+    } else if (tool === "storage") {
+      ctx.fillStyle = canPlace(x - 1, y - 1, 3, 3) ? "rgba(159,199,117,.35)" : "rgba(226,123,105,.35)";
+      ctx.fillRect((x - 1) * TILE, (y - 1) * TILE, 3 * TILE, 3 * TILE);
+    } else if (tool === "loader") {
+      drawLoaderGhost(x, y);
+    } else {
+      ctx.fillStyle = "rgba(239,189,100,.28)"; ctx.fillRect(x * TILE, y * TILE, TILE, TILE);
+      if (tool === "belt") {
+        ctx.translate((x + .5) * TILE, (y + .5) * TILE); ctx.rotate(state.rot * Math.PI / 2);
+        ctx.fillStyle = GOLD; ctx.beginPath(); ctx.moveTo(9, 0); ctx.lineTo(-5, -7); ctx.lineTo(-5, 7); ctx.closePath(); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  // Shows the start tile, the reachable tiles (green where a belt can be the end) and a
+  // preview arm to the hovered tile.
+  function drawLoaderGhost(x, y) {
+    const good = "rgba(159,199,117,.4)", bad = "rgba(226,123,105,.35)", dim = "rgba(143,227,212,.12)";
+    const tile = (tx, ty, c) => { ctx.fillStyle = c; ctx.fillRect(tx * TILE, ty * TILE, TILE, TILE); };
+    const reach = (sx, sy, dir) => {
+      for (let k = 1; k <= LOADER_REACH; k++) {
+        const tx = sx + DX[dir] * k, ty = sy + DY[dir] * k;
+        if (inBounds(tx, ty)) tile(tx, ty, cellAt(tx, ty) instanceof Belt ? "rgba(143,227,212,.3)" : dim);
+      }
+    };
+    const p = state.pending;
+    if (!p) {
+      const spot = loaderSpot(x, y, state.lmode);
+      tile(x, y, spot ? good : bad);
+      if (spot) reach(x, y, spot.dir);
+      return;
+    }
+    tile(p.x, p.y, good);
+    reach(p.x, p.y, p.dir);
+    const k = loaderReach(p.x, p.y, p.dir, x, y);
+    if (k >= 0) {
+      ctx.strokeStyle = LOADER.glow; ctx.lineWidth = 3; ctx.setLineDash([6, 6]);
+      ctx.beginPath(); ctx.moveTo((p.x + .5) * TILE, (p.y + .5) * TILE); ctx.lineTo((x + .5) * TILE, (y + .5) * TILE); ctx.stroke();
+      ctx.setLineDash([]);
+      tile(x, y, good);
+    } else if (x !== p.x || y !== p.y) tile(x, y, loaderSpot(x, y, state.lmode) ? good : bad);
+  }
+
+  function render() {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.drawImage(groundCanvas, 0, 0);
+    const phase = (simTime * BELT_SPEED) % .5;
+    for (const b of buildings) if (b instanceof Belt) b.draw(phase);
+    for (const b of buildings) if (!(b instanceof Belt)) b.draw();
+    for (const b of buildings) if (b.drawItems) b.drawItems();
+    for (const b of buildings) if (b.drawOver) b.drawOver();
+    drawGhost();
+    if (state.pending && !state.hover) drawLoaderGhost(-1, -1);
+  }
+
+  function updateStats() {
+    const hub = hubOf();
+    let belts = 0, items = 0, iron = 0, coal = 0, stores = 0;
+    for (const b of buildings) {
+      if (b instanceof Belt) { belts++; items += b.len; }
+      else if (b instanceof Storage) { stores++; iron += b.counts[IRON]; coal += b.counts[COAL]; }
+    }
+    const storage = stores ? `<span>Storage <b>${iron}</b> iron · <b>${coal}</b> coal</span>` : "";
+    statsEl.innerHTML = hub
+      ? `<span>Hub intake <b>${hub.rate().toFixed(1)}</b>/s</span><span>Iron ore <b>${hub.counts[IRON]}</b></span><span>Coal <b>${hub.counts[COAL]}</b></span>${storage}<span>Belts <b>${belts}</b></span><span>Items on belts <b>${items}</b></span>`
+      : "";
+  }
+
+  loadDemo();
+  let last = performance.now(), acc = 0, statTimer = 0;
+  function frame(now) {
+    const dt = Math.min((now - last) / 1000, .1);
+    last = now;
+    if (!state.paused) { acc += dt; while (acc >= DT) { step(DT); acc -= DT; } }
+    render();
+    statTimer -= dt;
+    if (statTimer <= 0) { updateStats(); statTimer = .25; }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+  </script>
+</body>
+</html>

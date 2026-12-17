@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ironhold — Drone delivery prototype</title>
+  <style>
+    :root { color-scheme: dark; --ink: #e8e4d8; --muted: #a4a599; --line: #3b4037; --gold: #efbd64; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #171a17; color: var(--ink); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+    header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; padding: 10px 18px; background: #1d201d; border-bottom: 1px solid var(--line); }
+    h1 { margin: 0; font-size: 15px; letter-spacing: .12em; text-transform: uppercase; }
+    h1 span { margin-left: 10px; color: var(--muted); font-size: 11px; font-weight: 400; letter-spacing: .08em; }
+    .group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    button { font: inherit; color: var(--ink); background: #20231f; border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+    button:hover { border-color: #8d805e; }
+    button.on { color: var(--gold); border-color: var(--gold); background: #302d24; }
+    button:focus-visible { outline: 2px solid #efbd64; outline-offset: 2px; }
+    main { max-width: 1320px; margin: auto; padding: 16px 18px; }
+    .intro { display: flex; justify-content: space-between; align-items: end; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+    .intro h2 { margin: 0; font-size: 20px; font-weight: 650; }
+    .intro p { margin: 3px 0 0; color: var(--muted); }
+    .key { color: var(--muted); font-size: 12px; }
+    .dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; }
+    canvas { display: block; width: 100%; height: auto; border: 1px solid #474b3f; border-radius: 8px; cursor: crosshair; touch-action: manipulation; }
+    #stats { display: flex; flex-wrap: wrap; gap: 8px 26px; padding: 12px 0 4px; color: var(--muted); font-size: 12px; }
+    #stats b { color: var(--ink); font-variant-numeric: tabular-nums; }
+    #message { color: var(--gold); min-height: 1.5em; margin: 5px 0; }
+    .help { color: var(--muted); font-size: 12px; margin: 7px 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Drone delivery<span>Ironhold prototype</span></h1>
+    <div class="group" aria-label="Actions">
+      <button id="place" class="on" aria-pressed="true">Place construction site</button>
+      <button id="cancel" aria-pressed="false">Cancel site</button>
+    </div>
+    <div class="group">
+      <button id="pause">Pause</button>
+      <button id="refill">Restock warehouses</button>
+      <button id="reset">Reset demo</button>
+    </div>
+  </header>
+  <main>
+    <div class="intro">
+      <div><h2>Construction logistics</h2><p>Watch supply drones carry materials from warehouses to building outlines.</p></div>
+      <div class="key"><span class="dot" style="background:#efbd64"></span>Iron bars &nbsp;&nbsp; <span class="dot" style="background:#80c8d4"></span>Gears</div>
+    </div>
+    <canvas id="map" width="1200" height="640" aria-label="Construction map. Use the buttons below the map to place or cancel a site without a pointer."></canvas>
+    <div class="group" style="margin-top:10px">
+      <button id="addSite">Add a site at the next open location</button>
+      <button id="cancelSite">Cancel the newest unfinished site</button>
+    </div>
+    <div id="stats" aria-live="off"></div>
+    <p id="message" role="status"></p>
+    <p class="help">Click empty ground to place a site. Choose <b>Cancel site</b> and click an unfinished outline to cancel it. Each site needs 8 iron bars and 4 gears. Stock is finite: restock to resume stalled work. The numbers and layout are prototype placeholders.</p>
+    <p class="help">Each warehouse has 10 drones; each carries one item. The nearest stocked warehouse is chosen per material, with stock and ID breaking distance ties. Drones return to their own warehouse before flying again.</p>
+  </main>
+<script>
+"use strict";
+
+const COLS = 30, ROWS = 16, TILE = 40, STEP = 1 / 60;
+const SPEED = 3, ACCEL = 6, FLEET = 10, CAPACITY = 30;
+const COST = { bars: 8, gears: 4 };
+const COLORS = { bars: "#efbd64", gears: "#80c8d4" };
+const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const clamp = (x, min, max) => Math.max(min, Math.min(max, x));
+
+function route(start, end, heading, returning) {
+  const length = distance(start, end);
+  const dx = (end.x - start.x) / (length || 1), dy = (end.y - start.y) / (length || 1);
+  const lead = Math.min(3, Math.max(1, length / 3));
+  const p1 = returning ? { x: start.x + Math.cos(heading) * lead, y: start.y + Math.sin(heading) * lead } :
+    { x: start.x + dx * length / 3 - dy * .25, y: start.y + dy * length / 3 + dx * .25 };
+  const p2 = returning ? { x: end.x - dx * lead, y: end.y - dy * lead } :
+    { x: start.x + dx * length * 2 / 3 + dy * .25, y: start.y + dy * length * 2 / 3 - dx * .25 };
+  const points = [start];
+  for (let i = 1; i <= 80; i++) {
+    const t = i / 80, u = 1 - t;
+    points.push({ x: u ** 3 * start.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t ** 3 * end.x,
+      y: u ** 3 * start.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t ** 3 * end.y });
+  }
+  const lengths = [0];
+  for (let i = 1; i < points.length; i++) lengths.push(lengths[i - 1] + distance(points[i - 1], points[i]));
+  return { points, lengths, length: lengths[lengths.length - 1] };
+}
+
+function positionOn(path, travelled) {
+  let i = 1;
+  while (i < path.lengths.length - 1 && path.lengths[i] < travelled) i++;
+  const a = path.points[i - 1], b = path.points[i];
+  const t = clamp((travelled - path.lengths[i - 1]) / (path.lengths[i] - path.lengths[i - 1] || 1), 0, 1);
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, heading: Math.atan2(b.y - a.y, b.x - a.x) };
+}
+
+class Simulation {
+  constructor() {
+    this.warehouses = [
+      { id: 1, x: 4, y: 4, material: "bars", stock: 24, reserved: 0 },
+      { id: 2, x: 4, y: 12, material: "gears", stock: 20, reserved: 0 },
+      { id: 3, x: 25, y: 4, material: "bars", stock: 24, reserved: 0 }
+    ];
+    this.sites = [];
+    this.drones = [];
+    this.nextId = 1;
+  }
+  place(x, y) {
+    x = Math.floor(x) + .5; y = Math.floor(y) + .5;
+    if (x < 2 || x > COLS - 2 || y < 2 || y > ROWS - 2 ||
+        this.warehouses.some(w => Math.abs(w.x - x) < 3.3 && Math.abs(w.y - y) < 3.3) ||
+        this.sites.some(s => Math.abs(s.x - x) < 4 && Math.abs(s.y - y) < 4)) return false;
+    this.sites.push({ id: this.nextId++, x, y, delivered: { bars: 0, gears: 0 }, incoming: { bars: 0, gears: 0 }, complete: false });
+    return true;
+  }
+  cancel(site) {
+    if (!site || site.complete || !this.sites.includes(site)) return false;
+    this.sites.splice(this.sites.indexOf(site), 1);
+    for (let i = this.drones.length - 1; i >= 0; i--) {
+      const drone = this.drones[i];
+      if (drone.site === site && drone.phase === "out") {
+        site.incoming[drone.material]--;
+        if (drone.delay > 0) {
+          drone.warehouse.stock++; drone.warehouse.reserved--;
+          this.drones.splice(i, 1);
+        } else this.turnHome(drone);
+      }
+    }
+    return true;
+  }
+  provider(site, material) {
+    return this.warehouses.filter(w => w.material === material && w.stock > 0)
+      .sort((a, b) => distance(a, site) - distance(b, site) || b.stock - a.stock || a.id - b.id)[0];
+  }
+  turnHome(drone) {
+    drone.phase = "home";
+    drone.path = route({ x: drone.x, y: drone.y }, drone.warehouse, drone.heading, true);
+    drone.travelled = 0;
+  }
+  dispatch() {
+    for (const site of this.sites) {
+      if (site.complete) continue;
+      for (const material of Object.keys(COST)) {
+        while (site.delivered[material] + site.incoming[material] < COST[material]) {
+          const warehouse = this.provider(site, material);
+          if (!warehouse) break;
+          const busy = this.drones.filter(d => d.warehouse === warehouse).length;
+          if (busy >= FLEET) break;
+          warehouse.stock--; warehouse.reserved++; site.incoming[material]++;
+          const path = route(warehouse, site, 0, false);
+          const pos = positionOn(path, 0);
+          this.drones.push({ warehouse, site, material, phase: "out", path, travelled: 0, speed: 0, delay: busy * .12, carrying: true, ...pos });
+        }
+      }
+    }
+  }
+  update(dt) {
+    this.dispatch();
+    for (let i = this.drones.length - 1; i >= 0; i--) {
+      const d = this.drones[i], remaining = d.path.length - d.travelled;
+      if (d.delay > 0) { d.delay = Math.max(0, d.delay - dt); continue; }
+      d.speed = Math.min(SPEED, d.speed + ACCEL * dt, Math.sqrt(2 * ACCEL * remaining));
+      d.travelled = Math.min(d.path.length, d.travelled + Math.max(d.speed * dt, .00001));
+      Object.assign(d, positionOn(d.path, d.travelled));
+      if (d.travelled < d.path.length) continue;
+      d.speed = 0;
+      if (d.phase === "out") {
+        d.site.incoming[d.material]--; d.site.delivered[d.material]++;
+        d.warehouse.reserved--; d.carrying = false;
+        d.site.complete = Object.keys(COST).every(m => d.site.delivered[m] === COST[m]);
+        this.turnHome(d);
+      } else {
+        if (d.carrying) { d.warehouse.stock++; d.warehouse.reserved--; }
+        this.drones.splice(i, 1);
+      }
+    }
+  }
+  restock() {
+    for (const w of this.warehouses) w.stock = CAPACITY - w.reserved;
+  }
+}
+
+function selfCheck() {
+  const assert = (condition, message) => { if (!condition) throw new Error("Drone self-check: " + message); };
+  const sim = new Simulation();
+  assert(sim.place(14, 8), "site placement");
+  const site = sim.sites[0];
+  sim.warehouses[0].x = 10; sim.warehouses[0].y = 8.5;
+  sim.warehouses[2].x = 19; sim.warehouses[2].y = 8.5;
+  sim.warehouses[0].stock = 5; sim.warehouses[2].stock = 6;
+  assert(sim.provider(site, "bars").id === 3, "stock breaks equal-distance ties");
+  sim.warehouses[0].stock = 6;
+  assert(sim.provider(site, "bars").id === 1, "ID breaks equal-stock ties");
+  sim.update(STEP);
+  assert(sim.drones.length > 0 && sim.warehouses.some(w => w.reserved > 0), "dispatch reserves stock");
+  sim.cancel(site); sim.restock();
+  for (let i = 0; i < 3600 && sim.drones.length; i++) sim.update(STEP);
+  assert(!sim.drones.length && sim.warehouses.every(w => w.reserved === 0 && w.stock === CAPACITY), "cancelled cargo returns to reserved space");
+  assert(sim.place(14, 8), "replace cancelled site");
+  for (let i = 0; i < 3600 && (!sim.sites[0].complete || sim.drones.length); i++) sim.update(STEP);
+  assert(sim.sites[0].complete && !sim.drones.length, "construction completes and drones return");
+}
+if (new URLSearchParams(location.search).has("test")) selfCheck();
+
+const canvas = document.getElementById("map"), ctx = canvas.getContext("2d");
+const stats = document.getElementById("stats"), message = document.getElementById("message");
+let sim = new Simulation(), mode = "place", paused = false, previous = 0, accumulator = 0;
+sim.place(15, 8);
+
+function selectMode(next) {
+  mode = next;
+  for (const name of ["place", "cancel"]) {
+    document.getElementById(name).classList.toggle("on", name === mode);
+    document.getElementById(name).setAttribute("aria-pressed", String(name === mode));
+  }
+  message.textContent = mode === "place" ? "Click open ground to place a construction site." : "Click an unfinished site to cancel it.";
+}
+document.getElementById("place").onclick = () => selectMode("place");
+document.getElementById("cancel").onclick = () => selectMode("cancel");
+document.getElementById("pause").onclick = e => { paused = !paused; e.currentTarget.textContent = paused ? "Resume" : "Pause"; };
+document.getElementById("refill").onclick = () => { sim.restock(); message.textContent = "Warehouses restocked; space for cargo in flight stays reserved."; };
+document.getElementById("reset").onclick = () => { sim = new Simulation(); sim.place(15, 8); message.textContent = "Demo reset."; };
+document.getElementById("addSite").onclick = () => {
+  for (let y = 2; y < ROWS - 2; y += 4) for (let x = 2; x < COLS - 2; x += 4) {
+    if (sim.place(x, y)) { message.textContent = "Construction site placed."; return; }
+  }
+  message.textContent = "There is no room for another site.";
+};
+document.getElementById("cancelSite").onclick = () => {
+  const site = [...sim.sites].reverse().find(s => !s.complete);
+  message.textContent = sim.cancel(site) ? "Site cancelled; undelivered cargo is returning." : "There is no unfinished site to cancel.";
+};
+canvas.addEventListener("click", event => {
+  const rect = canvas.getBoundingClientRect();
+  const x = (event.clientX - rect.left) * COLS / rect.width, y = (event.clientY - rect.top) * ROWS / rect.height;
+  if (mode === "place") message.textContent = sim.place(x, y) ? "Construction site placed." : "Choose open ground away from other buildings.";
+  else {
+    const site = sim.sites.find(s => Math.abs(s.x - x) < 2 && Math.abs(s.y - y) < 2);
+    message.textContent = sim.cancel(site) ? "Site cancelled; undelivered cargo is returning." : "Choose an unfinished site to cancel.";
+  }
+});
+
+function draw() {
+  ctx.fillStyle = "#252d24"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    ctx.fillStyle = (x * 17 + y * 31) % 13 === 0 ? "#2c3629" : (x + y) % 2 ? "#293126" : "#2b3328";
+    ctx.fillRect(x * TILE + 1, y * TILE + 1, TILE - 2, TILE - 2);
+  }
+  ctx.font = "12px Segoe UI"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  for (const w of sim.warehouses) {
+    const x = w.x * TILE, y = w.y * TILE;
+    ctx.fillStyle = "#11191199"; ctx.fillRect(x - 57, y - 53, 120, 120);
+    ctx.fillStyle = "#555d50"; ctx.fillRect(x - 55, y - 55, 110, 110);
+    ctx.fillStyle = "#303a32"; ctx.fillRect(x - 48, y - 48, 96, 96);
+    ctx.strokeStyle = COLORS[w.material]; ctx.lineWidth = 3; ctx.strokeRect(x - 48, y - 48, 96, 96);
+    ctx.fillStyle = COLORS[w.material]; ctx.fillRect(x - 26, y - 27, 52, 33);
+    ctx.fillStyle = "#222a24"; ctx.fillRect(x - 20, y - 21, 40, 21);
+    ctx.fillStyle = "#e8e4d8"; ctx.font = "bold 12px Segoe UI"; ctx.fillText("SUPPLY " + w.id, x, y + 20);
+    ctx.font = "11px Segoe UI"; ctx.fillStyle = COLORS[w.material]; ctx.fillText(w.stock + " stock · " + w.reserved + " held", x, y + 37);
+    ctx.fillStyle = "#b8bcae"; ctx.fillText(w.material === "bars" ? "IRON BARS" : "GEARS", x, y - 67);
+  }
+  for (const s of sim.sites) {
+    const x = s.x * TILE, y = s.y * TILE;
+    ctx.fillStyle = s.complete ? "#596458" : "#1d241dcc"; ctx.fillRect(x - 75, y - 75, 150, 150);
+    ctx.strokeStyle = s.complete ? "#92bb80" : "#efbd64"; ctx.lineWidth = 2; ctx.setLineDash(s.complete ? [] : [8, 6]); ctx.strokeRect(x - 75, y - 75, 150, 150); ctx.setLineDash([]);
+    if (s.complete) {
+      ctx.fillStyle = "#35423a"; ctx.fillRect(x - 59, y - 59, 118, 118);
+      ctx.fillStyle = "#77877a"; ctx.fillRect(x - 48, y - 42, 96, 70);
+      ctx.fillStyle = "#303a32"; ctx.fillRect(x - 35, y - 30, 70, 32);
+    } else {
+      ctx.strokeStyle = "#a8874b66"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x - 55, y - 55); ctx.lineTo(x + 55, y + 55); ctx.moveTo(x + 55, y - 55); ctx.lineTo(x - 55, y + 55); ctx.stroke();
+    }
+    ctx.fillStyle = "#e8e4d8"; ctx.font = "bold 13px Segoe UI"; ctx.fillText(s.complete ? "COMPLETE" : "SITE " + s.id, x, y - 26);
+    ctx.font = "12px Segoe UI"; ctx.fillStyle = COLORS.bars; ctx.fillText("Bars  " + s.delivered.bars + " / " + COST.bars, x, y + 2);
+    ctx.fillStyle = COLORS.gears; ctx.fillText("Gears  " + s.delivered.gears + " / " + COST.gears, x, y + 21);
+    if (!s.complete) { ctx.fillStyle = "#a4a599"; ctx.font = "11px Segoe UI"; ctx.fillText((s.incoming.bars + s.incoming.gears) + " incoming", x, y + 43); }
+  }
+  for (const d of sim.drones) {
+    const x = d.x * TILE, y = d.y * TILE;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(d.heading);
+    ctx.fillStyle = "#0006"; ctx.beginPath(); ctx.ellipse(4, 7, 11, 6, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#a8afa1"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-6, -8); ctx.lineTo(6, 8); ctx.moveTo(-6, 8); ctx.lineTo(6, -8); ctx.stroke();
+    ctx.fillStyle = "#c7cdc0"; for (const px of [-7, 7]) for (const py of [-8, 8]) { ctx.beginPath(); ctx.arc(px, py, 4, 0, Math.PI * 2); ctx.fill(); }
+    ctx.fillStyle = "#48564d"; ctx.fillRect(-6, -5, 12, 10);
+    ctx.fillStyle = d.carrying ? COLORS[d.material] : "#d3dad0"; ctx.fillRect(-3, -3, 6, 6);
+    ctx.restore();
+  }
+  const active = sim.drones.length, finished = sim.sites.filter(s => s.complete).length;
+  stats.innerHTML = `<span>Sites <b>${finished} complete / ${sim.sites.length} total</b></span><span>Drones in flight <b>${active} / ${sim.warehouses.length * FLEET}</b></span>` +
+    sim.warehouses.map(w => `<span>Supply ${w.id} <b>${w.stock} available · ${w.reserved} reserved</b></span>`).join("");
+}
+function frame(time) {
+  if (previous && !paused) {
+    accumulator += Math.min((time - previous) / 1000, .1);
+    while (accumulator >= STEP) { sim.update(STEP); accumulator -= STEP; }
+  }
+  previous = time; draw(); requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

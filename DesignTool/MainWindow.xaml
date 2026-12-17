@@ -1,0 +1,470 @@
+<Window x:Class="VibeGame.DesignTool.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:VibeGame.DesignTool"
+        Title="VibeGame Design Tool" Height="700" Width="1150"
+        MinHeight="500" MinWidth="800" Closing="Window_Closing">
+    <Window.Resources>
+        <local:HexBrushConverter x:Key="HexBrush"/>
+        <Style x:Key="CenteredText" TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="CenteredCombo" TargetType="ComboBox" BasedOn="{x:Static DataGridComboBoxColumn.DefaultElementStyle}">
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+    </Window.Resources>
+    <DockPanel Margin="12">
+        <StackPanel DockPanel.Dock="Top">
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                <Button Content="New" Click="New_Click" Padding="14,5" Margin="0,0,6,0"/>
+                <Button Content="Open folder..." Click="Open_Click" Padding="14,5" Margin="0,0,6,0"/>
+                <Button Content="Save" Click="Save_Click" Padding="14,5" Margin="0,0,6,0"/>
+                <Button Content="Save to folder..." Click="SaveAs_Click" Padding="14,5"/>
+                <TextBlock x:Name="FileLabel" VerticalAlignment="Center" Margin="14,0,0,0" Text="Unsaved design"/>
+            </StackPanel>
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,10"
+                       Text="Edit cells directly. Add or remove rows with the buttons below. Save the design as JSON files in a folder."/>
+        </StackPanel>
+        <TabControl x:Name="Tabs">
+            <TabItem x:Name="TerrainTab" Header="Terrain">
+                <DockPanel Margin="8">
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                        <TextBlock x:Name="GeneratorHelp" TextWrapping="Wrap" Margin="0,0,0,6"
+                                   Text="Select a terrain to see what its generator does. Water can allow selected buildings without being generally buildable. Tiles are drawn in code from the generator, four colours and a detail level; water and sand animate."/>
+                        <TextBlock TextWrapping="Wrap" Margin="0,0,0,6"
+                                   Text="Flat terrains can meet any zone boundary; other terrains must be allowed by both zones. Placement rules are on the right: Only on replaces selected terrains, and Not next to checks shared edges."/>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="New terrain from preset:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <ComboBox x:Name="PresetBox" Width="130" DisplayMemberPath="Name" SelectedIndex="0" Margin="0,0,6,0"/>
+                            <Button Content="Add terrain" Click="AddTerrain_Click" Padding="10,5" Margin="0,0,6,0"/>
+                            <Button Content="Remove selected" Click="RemoveTerrain_Click" Padding="10,5" Margin="0,0,6,0"/>
+                            <Button Content="Randomize colours" Click="RandomizeTerrain_Click" Padding="10,5" ToolTip="Shift the selected terrain's colours to a new hue"/>
+                        </StackPanel>
+                    </StackPanel>
+                    <DataGrid x:Name="TerrainGrid" ItemsSource="{Binding Terrains}" AutoGenerateColumns="False"
+                              CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow" RowHeight="40"
+                              SelectionChanged="TerrainGrid_SelectionChanged">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Name" Binding="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Width="140" ElementStyle="{StaticResource CenteredText}"/>
+                            <DataGridTemplateColumn Header="Sample" Width="140" IsReadOnly="True">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Image Source="{Binding Sample}" Width="128" Height="32" Stretch="Fill" HorizontalAlignment="Left"
+                                               RenderOptions.BitmapScalingMode="NearestNeighbor" SnapsToDevicePixels="True"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="Amount %" Width="170" SortMemberPath="Amount">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <DockPanel Margin="4,0">
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding Amount}" Width="28" TextAlignment="Right" VerticalAlignment="Center"/>
+                                            <Slider Minimum="0" Maximum="100" IsSnapToTickEnabled="True" TickFrequency="1" VerticalAlignment="Center"
+                                                    Value="{Binding Amount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                    ToolTip="Share of the map in zones that allow this terrain. Ground terrains split whatever is left."/>
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="Patch size (tiles)" Width="170" SortMemberPath="PatchSize">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <DockPanel Margin="4,0">
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding PatchSize}" Width="28" TextAlignment="Right" VerticalAlignment="Center"/>
+                                            <Slider Minimum="8" Maximum="100" IsSnapToTickEnabled="True" TickFrequency="1" VerticalAlignment="Center"
+                                                    Value="{Binding PatchSize, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                    ToolTip="Typical width of one lake, range or sand patch."/>
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridCheckBoxColumn Header="Ground passable" Binding="{Binding GroundPassable}" Width="120"/>
+                            <DataGridCheckBoxColumn Header="Buildable" Binding="{Binding Buildable}" Width="80"/>
+                            <DataGridCheckBoxColumn Header="Flat" Binding="{Binding IsFlat}" Width="65"/>
+                            <DataGridTextColumn Header="Allowed buildings (comma-separated)"                             Binding="{Binding AllowedBuildings, UpdateSourceTrigger=PropertyChanged}" Width="200" ElementStyle="{StaticResource CenteredText}"/>
+                                                        <DataGridComboBoxColumn x:Name="GeneratorColumn" Header="Generator" Width="90" ElementStyle="{StaticResource CenteredCombo}"
+                                                    SelectedItemBinding="{Binding Generator, UpdateSourceTrigger=PropertyChanged}"/>
+                            <DataGridTemplateColumn Header="Base" Width="100" SortMemberPath="BaseColor">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Margin="4,0">
+                                            <Border Width="16" Height="16" BorderBrush="Gray" BorderThickness="1" Background="{Binding BaseColor, Converter={StaticResource HexBrush}}"/>
+                                            <TextBlock Text="{Binding BaseColor}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                                <DataGridTemplateColumn.CellEditingTemplate>
+                                    <DataTemplate>
+                                        <TextBox VerticalContentAlignment="Center">
+                                            <TextBox.Text>
+                                                <Binding Path="BaseColor" UpdateSourceTrigger="PropertyChanged">
+                                                    <Binding.ValidationRules><local:HexColorRule/></Binding.ValidationRules>
+                                                </Binding>
+                                            </TextBox.Text>
+                                        </TextBox>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellEditingTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="Dark" Width="100" SortMemberPath="DarkColor">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Margin="4,0">
+                                            <Border Width="16" Height="16" BorderBrush="Gray" BorderThickness="1" Background="{Binding DarkColor, Converter={StaticResource HexBrush}}"/>
+                                            <TextBlock Text="{Binding DarkColor}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                                <DataGridTemplateColumn.CellEditingTemplate>
+                                    <DataTemplate>
+                                        <TextBox VerticalContentAlignment="Center">
+                                            <TextBox.Text>
+                                                <Binding Path="DarkColor" UpdateSourceTrigger="PropertyChanged">
+                                                    <Binding.ValidationRules><local:HexColorRule/></Binding.ValidationRules>
+                                                </Binding>
+                                            </TextBox.Text>
+                                        </TextBox>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellEditingTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="Light" Width="100" SortMemberPath="LightColor">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Margin="4,0">
+                                            <Border Width="16" Height="16" BorderBrush="Gray" BorderThickness="1" Background="{Binding LightColor, Converter={StaticResource HexBrush}}"/>
+                                            <TextBlock Text="{Binding LightColor}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                                <DataGridTemplateColumn.CellEditingTemplate>
+                                    <DataTemplate>
+                                        <TextBox VerticalContentAlignment="Center">
+                                            <TextBox.Text>
+                                                <Binding Path="LightColor" UpdateSourceTrigger="PropertyChanged">
+                                                    <Binding.ValidationRules><local:HexColorRule/></Binding.ValidationRules>
+                                                </Binding>
+                                            </TextBox.Text>
+                                        </TextBox>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellEditingTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="Accent" Width="100" SortMemberPath="AccentColor">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Margin="4,0">
+                                            <Border Width="16" Height="16" BorderBrush="Gray" BorderThickness="1" Background="{Binding AccentColor, Converter={StaticResource HexBrush}}"/>
+                                            <TextBlock Text="{Binding AccentColor}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                                <DataGridTemplateColumn.CellEditingTemplate>
+                                    <DataTemplate>
+                                        <TextBox VerticalContentAlignment="Center">
+                                            <TextBox.Text>
+                                                <Binding Path="AccentColor" UpdateSourceTrigger="PropertyChanged">
+                                                    <Binding.ValidationRules><local:HexColorRule/></Binding.ValidationRules>
+                                                </Binding>
+                                            </TextBox.Text>
+                                        </TextBox>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellEditingTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Detail (0-100)" Width="95" ElementStyle="{StaticResource CenteredText}">
+                                <DataGridTextColumn.Binding>
+                                    <Binding Path="Detail" UpdateSourceTrigger="PropertyChanged">
+                                        <Binding.ValidationRules><local:RangeRule Min="0" Max="100"/></Binding.ValidationRules>
+                                    </Binding>
+                                </DataGridTextColumn.Binding>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Header="Min hub distance (tiles)" Width="150" ElementStyle="{StaticResource CenteredText}">
+                                <DataGridTextColumn.Binding>
+                                    <Binding Path="MinHubDistance" UpdateSourceTrigger="PropertyChanged">
+                                        <Binding.ValidationRules><local:RangeRule Min="0" Max="500"/></Binding.ValidationRules>
+                                    </Binding>
+                                </DataGridTextColumn.Binding>
+                            </DataGridTextColumn>
+                            <DataGridTemplateColumn Header="Only on" Width="180" IsReadOnly="True">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Button Tag="OnlyOn" Click="TerrainRules_Click" ToolTip="Select terrains this terrain can replace">
+                                            <DockPanel>
+                                                <TextBlock DockPanel.Dock="Right" Text=" ▼"/>
+                                                <TextBlock Text="{Binding OnlyOn}" TextTrimming="CharacterEllipsis"/>
+                                            </DockPanel>
+                                        </Button>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="Not next to" Width="200" IsReadOnly="True">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Button Tag="NotNextTo" Click="TerrainRules_Click" ToolTip="Select terrains that cannot share an edge">
+                                            <DockPanel>
+                                                <TextBlock DockPanel.Dock="Right" Text=" ▼"/>
+                                                <TextBlock Text="{Binding NotNextTo}" TextTrimming="CharacterEllipsis"/>
+                                            </DockPanel>
+                                        </Button>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+            <TabItem Header="Zones">
+                <DockPanel Margin="8">
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                        <TextBlock TextWrapping="Wrap" Margin="0,0,0,6"
+                                   Text="Zones cover the map with irregular regions. The minimum percentage is combined across all regions of a zone type; hub distance applies to every tile. Adjust saved zone smoothness on Terrain preview."/>
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="Add zone" Click="AddZone_Click" Padding="10,5" Margin="0,0,6,0"/>
+                            <Button Content="Remove selected" Click="RemoveZone_Click" Padding="10,5"/>
+                        </StackPanel>
+                    </StackPanel>
+                    <DataGrid x:Name="ZoneGrid" ItemsSource="{Binding Zones}" AutoGenerateColumns="False"
+                              CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Name" Binding="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Width="160"/>
+                            <DataGridTemplateColumn Header="Allowed terrains" Width="250" IsReadOnly="True">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Button Click="ZoneTerrains_Click" ToolTip="Select allowed terrain types">
+                                            <DockPanel>
+                                                <TextBlock DockPanel.Dock="Right" Text=" ▼"/>
+                                                <TextBlock Text="{Binding Terrains}" TextTrimming="CharacterEllipsis"/>
+                                            </DockPanel>
+                                        </Button>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Min hub distance (tiles)" Width="150">
+                                <DataGridTextColumn.Binding><Binding Path="MinHubDistance" UpdateSourceTrigger="PropertyChanged">
+                                    <Binding.ValidationRules><local:RangeRule Min="0" Max="500"/></Binding.ValidationRules>
+                                </Binding></DataGridTextColumn.Binding>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Header="Min map %" Width="110">
+                                <DataGridTextColumn.Binding><Binding Path="MinPercent" UpdateSourceTrigger="PropertyChanged">
+                                    <Binding.ValidationRules><local:RangeRule Min="0" Max="100"/></Binding.ValidationRules>
+                                </Binding></DataGridTextColumn.Binding>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Header="Min regions" Width="110">
+                                <DataGridTextColumn.Binding><Binding Path="MinCount" UpdateSourceTrigger="PropertyChanged">
+                                    <Binding.ValidationRules><local:RangeRule Min="1" Max="20"/></Binding.ValidationRules>
+                                </Binding></DataGridTextColumn.Binding>
+                            </DataGridTextColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+            <TabItem Header="Raw resources">
+                <DockPanel Margin="8">
+                    <TextBlock DockPanel.Dock="Bottom" TextWrapping="Wrap" Margin="0,8,0,0"
+                               Text="Raw resources are the materials that are mined from the map. Tick Raw resource on the Materials tab to add one here, or untick it to remove it. Each deposit is drawn over the terrain in its colour. Site size is in tiles; sites are per 100 x 100 tiles. A starting site adds one deposit near the hub."/>
+                    <DataGrid x:Name="ResourceGrid" ItemsSource="{Binding Resources}" AutoGenerateColumns="False"
+                              CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow" RowHeight="30">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Material" Binding="{Binding Material}" IsReadOnly="True" Width="160" ElementStyle="{StaticResource CenteredText}"/>
+                            <DataGridTemplateColumn Header="Colour" Width="110" SortMemberPath="Color">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Margin="4,0">
+                                            <Border Width="16" Height="16" BorderBrush="Gray" BorderThickness="1" Background="{Binding Color, Converter={StaticResource HexBrush}}"/>
+                                            <TextBlock Text="{Binding Color}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                                <DataGridTemplateColumn.CellEditingTemplate>
+                                    <DataTemplate>
+                                        <TextBox VerticalContentAlignment="Center">
+                                            <TextBox.Text>
+                                                <Binding Path="Color" UpdateSourceTrigger="PropertyChanged">
+                                                    <Binding.ValidationRules><local:HexColorRule/></Binding.ValidationRules>
+                                                </Binding>
+                                            </TextBox.Text>
+                                        </TextBox>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellEditingTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="Spawns on" Width="280" IsReadOnly="True">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Button Click="ResourceTerrains_Click" ToolTip="Select the terrains this resource can appear on">
+                                            <DockPanel>
+                                                <TextBlock DockPanel.Dock="Right" Text=" ▼"/>
+                                                <TextBlock Text="{Binding Terrains}" TextTrimming="CharacterEllipsis"/>
+                                            </DockPanel>
+                                        </Button>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Site size (tiles)" Width="110" ElementStyle="{StaticResource CenteredText}">
+                                <DataGridTextColumn.Binding><Binding Path="SiteSize" UpdateSourceTrigger="PropertyChanged">
+                                    <Binding.ValidationRules><local:RangeRule Min="1" Max="500"/></Binding.ValidationRules>
+                                </Binding></DataGridTextColumn.Binding>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Header="Sites per 100×100" Width="120" ElementStyle="{StaticResource CenteredText}">
+                                <DataGridTextColumn.Binding><Binding Path="Frequency" UpdateSourceTrigger="PropertyChanged">
+                                    <Binding.ValidationRules><local:RangeRule Min="0" Max="50"/></Binding.ValidationRules>
+                                </Binding></DataGridTextColumn.Binding>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Header="Min hub distance (tiles)" Width="150" ElementStyle="{StaticResource CenteredText}">
+                                <DataGridTextColumn.Binding><Binding Path="MinHubDistance" UpdateSourceTrigger="PropertyChanged">
+                                    <Binding.ValidationRules><local:RangeRule Min="0" Max="500"/></Binding.ValidationRules>
+                                </Binding></DataGridTextColumn.Binding>
+                            </DataGridTextColumn>
+                            <DataGridCheckBoxColumn Header="Starting site" Binding="{Binding StartingSite}" Width="100"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+            <TabItem Header="Terrain preview">
+                <local:TerrainPreview/>
+            </TabItem>
+            <TabItem x:Name="BuildingsTab" Header="Buildings">
+                <DockPanel Margin="8">
+                    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
+                        <Button Content="Add building" Click="AddBuilding_Click" Padding="10,5" Margin="0,0,6,0"/>
+                        <Button Content="Remove selected" Click="RemoveBuilding_Click" Padding="10,5" Margin="0,0,6,0"/>
+                        <Button Content="Copy image prompt" Click="BuildingPrompt_Click" Padding="10,5" Margin="0,0,6,0"/>
+                        <Button Content="Import image..." Click="BuildingImage_Click" Padding="10,5"/>
+                    </StackPanel>
+                    <ScrollViewer DockPanel.Dock="Right" Width="290" Margin="10,0,0,0" VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <Border BorderBrush="Gray" BorderThickness="1" Height="250" Background="#8A9A6A">
+                            <Image x:Name="ArtPreview" Margin="12" Stretch="Uniform"/>
+                        </Border>
+                        <CheckBox x:Name="WorkingBox" Content="Show working" IsChecked="True" Margin="0,6"/>
+                        <TextBlock TextWrapping="Wrap" Text="What to draw or change (optional):" Margin="0,0,0,2"/>
+                        <TextBox x:Name="ArtFeedbackBox" Height="60" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,6">
+                            <Button x:Name="GenerateArtButton" Content="Generate art" Click="GenerateArt_Click" Padding="10,5" Margin="0,0,6,0"/>
+                            <Button Content="Remove art" Click="RemoveArt_Click" Padding="10,5"/>
+                        </StackPanel>
+                        <TextBlock x:Name="ArtStatus" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    </ScrollViewer>
+                    <DataGrid x:Name="BuildingGrid" ItemsSource="{Binding Buildings}" AutoGenerateColumns="False"
+                              SelectionChanged="BuildingGrid_SelectionChanged"
+                              CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Name" Binding="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Width="170"/>
+                            <DataGridTextColumn Header="Width (tiles)" Binding="{Binding Width}" Width="95"/>
+                            <DataGridTextColumn Header="Height (tiles)" Binding="{Binding Height}" Width="95"/>
+                            <DataGridTextColumn Header="Notes" Binding="{Binding Notes, UpdateSourceTrigger=PropertyChanged}" Width="180"/>
+                            <DataGridTextColumn Header="Image width" Binding="{Binding ImageWidth}" Width="90"/>
+                            <DataGridTextColumn Header="Image height" Binding="{Binding ImageHeight}" Width="90"/>
+                            <DataGridTextColumn Header="Image path" Binding="{Binding ImagePath}" IsReadOnly="True" Width="200"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+            <TabItem Header="Materials">
+                <DockPanel Margin="8">
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                        <TextBlock TextWrapping="Wrap" Margin="0,0,0,6"
+                                   Text="Every item in the game is a material. These are the choices offered for process inputs and outputs; tick Raw resource for those mined from the map. Generate icon asks Claude Code to draw one from the name and notes, which counts against your Claude plan's usage limits."/>
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="Add material" Click="AddMaterial_Click" Padding="10,5" Margin="0,0,6,0"/>
+                            <Button Content="Remove selected" Click="RemoveMaterial_Click" Padding="10,5" Margin="0,0,6,0"/>
+                            <Button x:Name="GenerateIconButton" Content="Generate icon" Click="GenerateIcon_Click" Padding="10,5" Margin="0,0,6,0"/>
+                            <Button x:Name="GenerateMissingButton" Content="Generate missing icons" Click="GenerateMissingIcons_Click" Padding="10,5" Margin="0,0,10,0"/>
+                            <TextBlock x:Name="IconStatus" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </StackPanel>
+                    <DataGrid x:Name="MaterialGrid" ItemsSource="{Binding Materials}" AutoGenerateColumns="False"
+                              CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow" RowHeight="48"
+                              BeginningEdit="MaterialGrid_BeginningEdit" CellEditEnding="MaterialGrid_CellEditEnding">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Icon" Width="56" IsReadOnly="True">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Image Source="{Binding IconImage}" Width="40" Height="40"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn x:Name="MaterialNameColumn" Header="Name" Binding="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Width="200" ElementStyle="{StaticResource CenteredText}"/>
+                            <DataGridTemplateColumn Header="Raw resource" Width="100" SortMemberPath="IsRaw">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding IsRaw, Mode=OneWay}" Click="RawResource_Click"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Notes" Binding="{Binding Notes, UpdateSourceTrigger=PropertyChanged}" Width="*" ElementStyle="{StaticResource CenteredText}"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+            <TabItem Header="Processes">
+                <DockPanel Margin="8">
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                        <TextBlock TextWrapping="Wrap" Margin="0,0,0,6"
+                                   Text="Pick the building from the list and use Edit... to choose input and output materials and quantities. Leave seconds blank if not decided."/>
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="Add process" Click="AddProcess_Click" Padding="10,5" Margin="0,0,6,0"/>
+                            <Button Content="Remove selected" Click="RemoveProcess_Click" Padding="10,5"/>
+                        </StackPanel>
+                    </StackPanel>
+                    <DataGrid x:Name="ProcessGrid" ItemsSource="{Binding Processes}" AutoGenerateColumns="False"
+                              CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Name" Binding="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Width="150"/>
+                            <DataGridComboBoxColumn x:Name="ProcessBuildingColumn" Header="Building"
+                                                    SelectedValueBinding="{Binding Building}" SelectedValuePath="Name"
+                                                    DisplayMemberPath="Name" Width="160"/>
+                            <DataGridTemplateColumn Header="Inputs" Width="*">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" Content="Edit..." Tag="Inputs" Click="EditIngredients_Click" Padding="8,0" Margin="4,0,0,0"/>
+                                            <TextBlock Text="{Binding Inputs}" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="Outputs" Width="*">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" Content="Edit..." Tag="Outputs" Click="EditIngredients_Click" Padding="8,0" Margin="4,0,0,0"/>
+                                            <TextBlock Text="{Binding Outputs}" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Seconds" Binding="{Binding Seconds}" Width="80"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+            <TabItem Header="Monsters">
+                <DockPanel Margin="8">
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                        <TextBlock TextWrapping="Wrap" Margin="0,0,0,6"
+                                   Text="Health and speed may be left blank until decided. Movement is Ground or Flying; speed is tiles per second."/>
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="Add monster" Click="AddMonster_Click" Padding="10,5" Margin="0,0,6,0"/>
+                            <Button Content="Remove selected" Click="RemoveMonster_Click" Padding="10,5" Margin="0,0,6,0"/>
+                            <Button Content="Copy image prompt" Click="MonsterPrompt_Click" Padding="10,5" Margin="0,0,6,0"/>
+                            <Button Content="Import image..." Click="MonsterImage_Click" Padding="10,5"/>
+                        </StackPanel>
+                    </StackPanel>
+                    <DataGrid x:Name="MonsterGrid" ItemsSource="{Binding Monsters}" AutoGenerateColumns="False"
+                              CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Name" Binding="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Width="150"/>
+                            <DataGridComboBoxColumn x:Name="MovementColumn" Header="Movement"
+                                                    SelectedItemBinding="{Binding Movement}" Width="100"/>
+                            <DataGridTextColumn Header="Health" Binding="{Binding Health}" Width="75"/>
+                            <DataGridTextColumn Header="Speed" Binding="{Binding Speed}" Width="75"/>
+                            <DataGridTextColumn Header="Notes" Binding="{Binding Notes, UpdateSourceTrigger=PropertyChanged}" Width="*"/>
+                            <DataGridTextColumn Header="Image width" Binding="{Binding ImageWidth}" Width="90"/>
+                            <DataGridTextColumn Header="Image height" Binding="{Binding ImageHeight}" Width="90"/>
+                            <DataGridTextColumn Header="Image path" Binding="{Binding ImagePath}" IsReadOnly="True" Width="180"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+        </TabControl>
+    </DockPanel>
+</Window>

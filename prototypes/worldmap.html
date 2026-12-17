@@ -1,0 +1,770 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ironhold — World map prototype</title>
+  <style>
+    :root { color-scheme: dark; --ink: #e8e4d8; --muted: #9c9b8e; --panel: #20231f; --line: #3b4037; --gold: #efbd64; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body { margin: 0; display: flex; flex-direction: column; background: #171a17; color: var(--ink); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+    header { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); background: #1d201d; }
+    h1 { margin: 0; font-size: 15px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
+    h1 span { margin-left: 10px; color: var(--muted); font-size: 11px; font-weight: 400; letter-spacing: .08em; }
+    .group { display: flex; gap: 6px; align-items: center; }
+    button, select, input[type=text] { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; }
+    button { cursor: pointer; }
+    button:hover { border-color: #6c6249; }
+    button.on { border-color: var(--gold); color: var(--gold); background: #302d24; }
+    input[type=text] { width: 120px; }
+    label { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; }
+    input[type=range] { width: 90px; accent-color: var(--gold); }
+    label b { color: var(--ink); font-weight: 600; min-width: 2.4em; font-variant-numeric: tabular-nums; }
+    #body { flex: 1; min-height: 0; display: flex; }
+    #view { position: relative; flex: 1; min-width: 0; background: #0d0f0d; }
+    #map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+    #map.drag { cursor: grabbing; }
+    #mini { position: absolute; right: 12px; bottom: 12px; width: 200px; height: 200px; border: 2px solid #474b3f; border-radius: 6px; background: #000; cursor: pointer; image-rendering: pixelated; }
+    #info { position: absolute; left: 12px; bottom: 12px; padding: 4px 10px; border-radius: 6px; background: rgba(20, 22, 20, .82); border: 1px solid var(--line); color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; pointer-events: none; }
+    #info b { color: var(--ink); }
+    aside { width: 270px; flex: none; padding: 12px 14px; overflow-y: auto; border-left: 1px solid var(--line); background: #1b1e1b; font-size: 12px; color: var(--muted); }
+    aside h2 { margin: 14px 0 6px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink); }
+    aside h2:first-child { margin-top: 0; }
+    .row { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+    .row .sw { width: 14px; height: 14px; border-radius: 3px; border: 1px solid #0006; flex: none; }
+    .row .n { flex: 1; color: var(--ink); }
+    .row .v { font-variant-numeric: tabular-nums; }
+    .ok { color: #8fd37a; } .bad { color: #ee7b6b; }
+    #help { margin-top: 12px; font-size: 11px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>World map<span>Ironhold prototype</span></h1>
+    <div class="group">
+      <label>Seed <input id="seed" type="text" spellcheck="false"></label>
+      <button id="newSeed" title="Random seed (R)">Random</button>
+      <button id="gen">Generate</button>
+    </div>
+    <div class="group">
+      <label>Size <select id="size"><option>128</option><option>192</option><option selected>256</option><option>384</option><option>512</option></select></label>
+      <label>Water <input id="water" type="range" min="8" max="50" value="24"><b id="waterV"></b></label>
+      <label>Mountains <input id="rock" type="range" min="4" max="30" value="12"><b id="rockV"></b></label>
+      <label>Desert <input id="desert" type="range" min="0" max="60" value="22"><b id="desertV"></b></label>
+    </div>
+    <div class="group">
+      <label>Overlay <select id="overlay"><option value="none">None</option><option value="pass">Ground passable</option><option value="build">Buildable</option><option value="reach">Reachable from hub</option></select></label>
+      <button id="grid"><kbd>G</kbd> Grid</button>
+      <button id="pause">Pause animation</button>
+    </div>
+  </header>
+  <div id="body">
+    <div id="view">
+      <canvas id="map"></canvas>
+      <div id="info"></div>
+      <canvas id="mini" width="200" height="200"></canvas>
+    </div>
+    <aside>
+      <h2>Terrain</h2><div id="terrain"></div>
+      <h2>Validation</h2><div id="checks"></div>
+      <h2>Generation</h2><div id="gstats"></div>
+      <div id="help">Drag to pan · wheel to zoom · <b>WASD</b>/arrows pan · <b>R</b> random seed · <b>G</b> grid · <b>Space</b> pause. Click the minimap to jump.<br>
+      Every tile is drawn in code. Water and sand are animated; shores, sand/grass blends and rock edges are composed from neighbour masks.</div>
+    </aside>
+  </div>
+
+<script>
+"use strict";
+
+// ---------------------------------------------------------------------------
+// Terrain definitions (see design/game-data/terrain.json).
+// Priority order doubles as the blend order: higher terrain draws its ragged
+// edge over lower terrain, so a tile only ever draws fringes from neighbours
+// with a higher index.
+// ---------------------------------------------------------------------------
+const TS = 16;               // native tile size in pixels
+const F = 8;                 // animation frames per loop
+const WATER_MS = 150, SAND_MS = 420;
+const DEEP = 0, SHALLOW = 1, SAND = 2, GROUND = 3, ROCK = 4;
+const TERRAIN = [
+  { name: "Deep water",        pass: false, build: false, mini: [24, 62, 112] },
+  { name: "Water",             pass: false, build: false, mini: [50, 150, 190] },
+  { name: "Sand",              pass: true,  build: false, mini: [222, 200, 140] },
+  { name: "Solid ground",      pass: true,  build: true,  mini: [88, 138, 60] },
+  { name: "Mountains / rocks", pass: false, build: false, mini: [116, 110, 106] },
+];
+// N, E, S, W, NE, SE, SW, NW
+const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0], [1, -1], [1, 1], [-1, 1], [-1, -1]];
+
+// ---------------------------------------------------------------------------
+// Random + noise
+// ---------------------------------------------------------------------------
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function hashStr(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+function hash2(x, y, s) {
+  let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(s | 0, 1442695041) | 0;
+  h = Math.imul(h ^ h >>> 13, 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+function makeNoise(seed) {
+  const rnd = mulberry32(seed >>> 0);
+  const perm = Array.from({ length: 256 }, (_, i) => i);
+  for (let i = 255; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [perm[i], perm[j]] = [perm[j], perm[i]]; }
+  const p = new Uint8Array(512);
+  for (let i = 0; i < 512; i++) p[i] = perm[i & 255];
+  const grad = (h, x, y) => {
+    switch (h & 7) {
+      case 0: return x + y; case 1: return x - y; case 2: return -x + y; case 3: return -x - y;
+      case 4: return x; case 5: return -x; case 6: return y; default: return -y;
+    }
+  };
+  const fade = t => t * t * t * (t * (t * 6 - 15) + 10);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  return (x, y) => {
+    const xi = Math.floor(x), yi = Math.floor(y), X = xi & 255, Y = yi & 255;
+    const xf = x - xi, yf = y - yi, u = fade(xf), v = fade(yf);
+    const aa = p[p[X] + Y], ab = p[p[X] + Y + 1], ba = p[p[X + 1] + Y], bb = p[p[X + 1] + Y + 1];
+    return lerp(lerp(grad(aa, xf, yf), grad(ba, xf - 1, yf), u),
+                lerp(grad(ab, xf, yf - 1), grad(bb, xf - 1, yf - 1), u), v);
+  };
+}
+function fbm(noise, x, y, octaves) {
+  let sum = 0, amp = 1, norm = 0, f = 1;
+  for (let o = 0; o < octaves; o++) { sum += amp * noise(x * f, y * f); norm += amp; amp *= 0.5; f *= 2; }
+  return sum / norm;
+}
+function quantile(arr, q) {
+  const s = Float32Array.from(arr).sort();
+  return s[Math.min(s.length - 1, Math.max(0, Math.floor(q * s.length)))];
+}
+
+// ---------------------------------------------------------------------------
+// World generation (no DOM access)
+// ---------------------------------------------------------------------------
+function generate(W, H, seed, P) {
+  const N = W * H;
+  const nE = makeNoise(seed), nWx = makeNoise(seed ^ 0x9e3779b1), nWy = makeNoise((seed + 77) ^ 0x85ebca6b), nD = makeNoise(seed ^ 0xc2b2ae35);
+  const e = new Float32Array(N), d = new Float32Array(N);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x;
+    const wx = x + 22 * nWx(x / 48, y / 48), wy = y + 22 * nWy(x / 48, y / 48);
+    e[i] = fbm(nE, wx / 52, wy / 52, 5);
+    d[i] = fbm(nD, x / 90, y / 90, 3);
+  }
+
+  // Thresholds are quantiles so slider values map directly to map share.
+  const waterT = quantile(e, P.water), deepT = quantile(e, P.water * 0.45);
+  const rockT = quantile(e, 1 - P.rock), beachT = waterT + (rockT - waterT) * 0.05;
+  const desertT = P.desert > 0 ? quantile(d, 1 - P.desert) : Infinity;
+  let eMax = -Infinity;
+  for (let i = 0; i < N; i++) if (e[i] > eMax) eMax = e[i];
+
+  const T = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    const v = e[i];
+    T[i] = v < waterT ? (v < deepT ? DEEP : SHALLOW)
+         : v >= rockT ? ROCK
+         : (d[i] >= desertT || v < beachT) ? SAND : GROUND;
+  }
+  const dry = i => d[i] >= desertT ? SAND : GROUND;
+
+  // Remove features too small to be meaningful (lakes ≥ ~4×4, mountains ≥ ~6×6).
+  const removeSmall = (test, minArea, repl) => {
+    const seen = new Uint8Array(N), stack = [];
+    for (let s = 0; s < N; s++) {
+      if (seen[s] || !test(T[s])) continue;
+      const cells = [s]; seen[s] = 1; stack.length = 0; stack.push(s);
+      while (stack.length) {
+        const c = stack.pop(), cx = c % W, cy = (c / W) | 0;
+        for (let k = 0; k < 4; k++) {
+          const nx = cx + DIRS[k][0], ny = cy + DIRS[k][1];
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+          const n = ny * W + nx;
+          if (!seen[n] && test(T[n])) { seen[n] = 1; cells.push(n); stack.push(n); }
+        }
+      }
+      if (cells.length < minArea) for (const c of cells) T[c] = repl(c);
+    }
+  };
+  removeSmall(t => t === ROCK, 36, dry);
+  removeSmall(t => t <= SHALLOW, 16, dry);
+  removeSmall(t => t === SAND, 8, () => GROUND);
+  removeSmall(t => t === GROUND, 8, () => SAND);
+
+  const deepFix = () => {
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (T[y * W + x] !== DEEP) continue;
+      for (const [dx, dy] of DIRS) {
+        const nx = x + dx, ny = y + dy;
+        if (nx >= 0 && ny >= 0 && nx < W && ny < H && T[ny * W + nx] >= SAND) { T[y * W + x] = SHALLOW; break; }
+      }
+    }
+  };
+
+  // Hub: the spot with the most buildable ground in a 17×17 window, near the centre.
+  const stride = W + 1, integ = new Int32Array(stride * (H + 1));
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++)
+    integ[(y + 1) * stride + x + 1] = integ[y * stride + x + 1] + integ[(y + 1) * stride + x] - integ[y * stride + x] + (T[y * W + x] === GROUND ? 1 : 0);
+  const R = 8, margin = Math.min(24, W >> 2);
+  let hub = { x: W >> 1, y: H >> 1 }, best = -Infinity;
+  for (let y = margin; y < H - margin; y += 2) for (let x = margin; x < W - margin; x += 2) {
+    const x0 = x - R, y0 = y - R, x1 = x + R + 1, y1 = y + R + 1;
+    const cnt = integ[y1 * stride + x1] - integ[y0 * stride + x1] - integ[y1 * stride + x0] + integ[y0 * stride + x0];
+    const score = cnt / 289 - 0.35 * Math.hypot(x - W / 2, y - H / 2) / (W * 0.7);
+    if (score > best) { best = score; hub = { x, y }; }
+  }
+  // Repair: always leave a clean, buildable clearing under the hub.
+  for (let y = hub.y - 5; y <= hub.y + 5; y++) for (let x = hub.x - 5; x <= hub.x + 5; x++)
+    if (Math.hypot(x - hub.x, y - hub.y) <= 4.6) T[y * W + x] = GROUND;
+  deepFix();
+
+  // Per-tile variants; rock stores its height level (0..2) in the high bits.
+  const V = new Uint8Array(N);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, r = (hash2(x, y, seed) * 8) | 0;
+    if (T[i] === ROCK) {
+      const t = (e[i] - rockT) / Math.max(1e-6, eMax - rockT);
+      V[i] = ((t < 0.3 ? 0 : t < 0.7 ? 1 : 2) << 3) | r;
+    } else V[i] = r;
+  }
+
+  return { W, H, T, V, hub, seed, ...validate(W, H, T, hub) };
+}
+
+function validate(W, H, T, hub) {
+  const N = W * H, reach = new Uint8Array(N), q = new Int32Array(N);
+  let qh = 0, qt = 0;
+  const start = hub.y * W + hub.x;
+  reach[start] = 1; q[qt++] = start;
+  while (qh < qt) {
+    const c = q[qh++], cx = c % W, cy = (c / W) | 0;
+    for (let k = 0; k < 4; k++) {
+      const nx = cx + DIRS[k][0], ny = cy + DIRS[k][1];
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+      const n = ny * W + nx;
+      if (!reach[n] && TERRAIN[T[n]].pass) { reach[n] = 1; q[qt++] = n; }
+    }
+  }
+  let passable = 0, reached = 0;
+  const counts = [0, 0, 0, 0, 0];
+  for (let i = 0; i < N; i++) { counts[T[i]]++; if (TERRAIN[T[i]].pass) { passable++; if (reach[i]) reached++; } }
+  const sides = [0, 0, 0, 0];
+  for (let x = 0; x < W; x++) { if (reach[x]) sides[0]++; if (reach[(H - 1) * W + x]) sides[1]++; }
+  for (let y = 0; y < H; y++) { if (reach[y * W]) sides[2]++; if (reach[y * W + W - 1]) sides[3]++; }
+  let build = 0;
+  for (let y = hub.y - 8; y <= hub.y + 8; y++) for (let x = hub.x - 8; x <= hub.x + 8; x++)
+    if (x >= 0 && y >= 0 && x < W && y < H && T[y * W + x] === GROUND && Math.hypot(x - hub.x, y - hub.y) <= 8) build++;
+  const sidesOk = sides.filter(n => n > 0).length;
+  const checks = [
+    { label: "Buildable space around hub", ok: build >= 150, detail: build + " tiles" },
+    { label: "Walkable land reachable from hub", ok: reached / Math.max(1, passable) >= 0.5, detail: Math.round(100 * reached / Math.max(1, passable)) + "%" },
+    { label: "Enemy routes from map edges", ok: sidesOk >= 3, detail: sidesOk + " / 4 sides" },
+  ];
+  return { reach, counts, checks, ok: checks.every(c => c.ok) };
+}
+
+// Retries with derived seeds a bounded number of times; reports failure honestly.
+function buildWorld(W, H, seedText, P) {
+  const base = hashStr(seedText), t0 = performance.now();
+  let w = null, attempts = 0;
+  for (let a = 0; a < 8; a++) {
+    attempts = a + 1;
+    w = generate(W, H, (base + a * 7919) >>> 0, P);
+    if (w.ok) break;
+  }
+  w.attempts = attempts;
+  w.genMs = performance.now() - t0;
+  const t1 = performance.now();
+  buildStyles(w);
+  w.styleMs = performance.now() - t1;
+  return w;
+}
+
+// ---------------------------------------------------------------------------
+// Tile painting. Everything below draws 16×16 RGBA pixel arrays in code.
+// ---------------------------------------------------------------------------
+function put(o, x, y, c, a) {
+  if (x < 0 || y < 0 || x >= TS || y >= TS) return;
+  const i = (y * TS + x) * 4;
+  if (a === undefined || a >= 1) { o[i] = c[0]; o[i + 1] = c[1]; o[i + 2] = c[2]; }
+  else { o[i] += (c[0] - o[i]) * a; o[i + 1] += (c[1] - o[i + 1]) * a; o[i + 2] += (c[2] - o[i + 2]) * a; }
+  o[i + 3] = 255;
+}
+const TAU = Math.PI * 2;
+
+// All wave terms have integer wavenumbers over 16 px, so tiles join seamlessly
+// at any position and frames loop exactly.
+function paintWater(deep, v, f) {
+  const o = new Uint8ClampedArray(TS * TS * 4), ph = TAU * f / F;
+  const P = deep ? [[20, 56, 108], [27, 72, 128], [40, 98, 160], [72, 132, 190]]
+                 : [[36, 124, 166], [50, 152, 192], [88, 192, 220], [186, 234, 246]];
+  for (let y = 0; y < TS; y++) for (let x = 0; x < TS; x++) {
+    // wavy horizontal ripples drifting down, plus a faint diagonal swell
+    const l1 = Math.sin(TAU * 2 * y / 16 + 1.5 * Math.sin(TAU * x / 16 + ph) - ph);
+    const l2 = Math.sin(TAU * (x + y) / 16 + 2 * ph);
+    const w = 0.78 * l1 + 0.22 * l2;
+    put(o, x, y, w > 0.92 ? P[3] : w > 0.5 ? P[2] : w < -0.6 ? P[0] : P[1]);
+  }
+  for (let i = 0; i < 1; i++) {
+    const gx = (hash2(v, i, 11) * 16) | 0, gy = (hash2(v, i, 12) * 16) | 0, gf = (hash2(v, i, 13) * F) | 0;
+    if (f === gf || f === (gf + 1) % F) put(o, gx, gy, deep ? P[3] : [255, 255, 255], f === gf ? 1 : 0.6);
+  }
+  return o;
+}
+
+function paintSand(v, f) {
+  const o = new Uint8ClampedArray(TS * TS * 4);
+  const BASE = [222, 200, 140], DK = [200, 176, 114], LT = [238, 220, 160];
+  for (let y = 0; y < TS; y++) for (let x = 0; x < TS; x++) {
+    const h = hash2(x, y, v * 7 + 3);
+    put(o, x, y, h < 0.09 ? DK : h > 0.93 ? LT : BASE);
+    if (h > 0.992) put(o, x, y, [168, 138, 96]);
+    if (v < 4) {
+      // wind ripples crawling along the diagonal
+      const warp = Math.round(1.6 * Math.sin(TAU * x / 16));
+      const pos = (((x + y + warp + f * 2) % 16) + 16) % 16;
+      if (pos < 2) put(o, x, y, [244, 228, 170]);
+      else if (pos === 2) put(o, x, y, DK);
+    }
+  }
+  const sx = (hash2(v, 1, 21) * 16) | 0, sy = (hash2(v, 2, 22) * 16) | 0;
+  if (f === ((hash2(v, 3, 23) * F) | 0)) put(o, sx, sy, [255, 250, 225]);
+  return o;
+}
+
+function paintGround(v) {
+  const o = new Uint8ClampedArray(TS * TS * 4);
+  const BASE = [88, 138, 60], DK = [74, 120, 50], LT = [104, 156, 70], BL = [56, 98, 40];
+  for (let y = 0; y < TS; y++) for (let x = 0; x < TS; x++) {
+    const h = hash2(x, y, v + 31);
+    put(o, x, y, h < 0.15 ? DK : h > 0.88 ? LT : BASE);
+  }
+  if (v >= 1 && v <= 4) {
+    for (let k = 0; k < 2; k++) {
+      const tx = 2 + ((hash2(v, k, 1) * 12) | 0), ty = 3 + ((hash2(v, k, 2) * 11) | 0);
+      put(o, tx, ty, BL); put(o, tx, ty - 1, BL); put(o, tx - 1, ty - 1, BL); put(o, tx + 1, ty - 2, BL); put(o, tx + 1, ty - 1, LT);
+    }
+  } else if (v === 5 || v === 6) {
+    const px = 2 + ((hash2(v, 5, 1) * 11) | 0), py = 2 + ((hash2(v, 5, 2) * 11) | 0);
+    put(o, px, py, [150, 146, 136]); put(o, px + 1, py, [124, 120, 112]); put(o, px, py + 1, [100, 96, 90]);
+  } else if (v === 7) {
+    const fx = 3 + ((hash2(v, 6, 1) * 10) | 0), fy = 4 + ((hash2(v, 6, 2) * 9) | 0);
+    put(o, fx, fy + 1, BL);
+    put(o, fx, fy, [[244, 222, 90], [240, 240, 240], [226, 130, 176]][(hash2(fx, fy, 9) * 3) | 0]);
+  }
+  return o;
+}
+
+function paintRock(v, lvl) {
+  const o = new Uint8ClampedArray(TS * TS * 4);
+  const BASES = [[104, 92, 78], [112, 108, 104], [138, 138, 144]], B = BASES[lvl];
+  const add = (c, d) => [c[0] + d, c[1] + d, c[2] + d];
+  for (let by = 0; by < 4; by++) for (let bx = 0; bx < 4; bx++) {
+    const t = hash2(bx, by, v * 13 + lvl * 5), tone = [-14, 0, 12][(t * 3) | 0];
+    const snow = lvl === 2 && hash2(bx, by, v + 99) > 0.72;
+    for (let py = 0; py < 4; py++) for (let px = 0; px < 4; px++) {
+      const lit = px === 0 || py === 0, shade = px === 3 || py === 3;
+      let c = add(B, tone + (lit ? 12 : shade ? -16 : 0));
+      if (snow) c = lit ? [246, 248, 252] : shade ? [196, 204, 218] : [226, 232, 242];
+      put(o, bx * 4 + px, by * 4 + py, c);
+    }
+  }
+  for (let i = 0; i < 3; i++) {
+    const x = (hash2(v, i, 41 + lvl) * 16) | 0, y = (hash2(v, i, 51 + lvl) * 16) | 0;
+    if (hash2(x, y, 61) > 0.4) put(o, x, y, add(B, -34));
+  }
+  return o;
+}
+
+const baseCache = new Map();
+function paintBase(t, v, f) {
+  if (t >= GROUND) f = 0;
+  const key = t * 100000 + v * 100 + f;
+  let o = baseCache.get(key);
+  if (!o) {
+    o = t <= SHALLOW ? paintWater(t === DEEP, v & 3, f)
+      : t === SAND ? paintSand(v & 7, f)
+      : t === GROUND ? paintGround(v & 7)
+      : paintRock(v & 7, v >> 3);
+    baseCache.set(key, o);
+  }
+  return o;
+}
+
+// Fringe coverage: where terrain `u` bleeds into a tile. Profiles use integer
+// wavenumbers so adjacent tiles along the same side line up.
+const PROFILE = {
+  [SHALLOW]: { b: 5.0, a1: 1.6, f1: 1, a2: 1.0, f2: 3, p1: 0.5, p2: 1.2 },
+  [SAND]:    { b: 4.2, a1: 1.3, f1: 1, a2: 0.8, f2: 3, p1: 1.9, p2: 0.4 },
+  [GROUND]:  { b: 3.8, a1: 1.2, f1: 2, a2: 0.9, f2: 3, p1: 0.2, p2: 2.6 },
+  [ROCK]:    { b: 4.6, a1: 1.4, f1: 1, a2: 1.5, f2: 2, p1: 2.2, p2: 0.9 },
+};
+const covCache = new Map();
+function coverage(u, mask) {
+  const key = u * 256 + mask;
+  let cov = covCache.get(key);
+  if (cov) return cov;
+  cov = new Uint8Array(TS * TS);
+  const pr = PROFILE[u];
+  const prof = (side, p) => pr.b + pr.a1 * Math.sin(TAU * pr.f1 * p / 16 + pr.p1 + side * 1.7) + pr.a2 * Math.sin(TAU * pr.f2 * p / 16 + pr.p2 + side * 0.9);
+  for (let y = 0; y < TS; y++) for (let x = 0; x < TS; x++) {
+    const cx = x + 0.5, cy = y + 0.5;
+    let c = false;
+    if (mask & 1) c = c || cy < prof(0, cx);
+    if (mask & 2) c = c || 16 - cx < prof(1, cy);
+    if (mask & 4) c = c || 16 - cy < prof(2, cx);
+    if (mask & 8) c = c || cx < prof(3, cy);
+    const r = pr.b + 0.3;
+    if (mask & 16) c = c || Math.hypot(16 - cx, cy) < r;
+    if (mask & 32) c = c || Math.hypot(16 - cx, 16 - cy) < r;
+    if (mask & 64) c = c || Math.hypot(cx, 16 - cy) < r;
+    if (mask & 128) c = c || Math.hypot(cx, cy) < r;
+    cov[y * TS + x] = c ? 1 : 0;
+  }
+  covCache.set(key, cov);
+  return cov;
+}
+
+// Foam and wet sand where water meets land; width pulses with the tide.
+function shoreFX(o, cov, f) {
+  const tide = 0.5 + 0.5 * Math.sin(TAU * f / F);
+  const foamW = 1.0 + 1.8 * tide, wetW = 1.0 + 1.6 * (1 - tide);
+  for (let y = 0; y < TS; y++) for (let x = 0; x < TS; x++) {
+    const i = y * TS + x, covered = cov[i] === 1;
+    let dm = 9;
+    for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= TS || ny >= TS) continue;
+      if ((cov[ny * TS + nx] === 1) !== covered) dm = Math.min(dm, Math.hypot(dx, dy));
+    }
+    const p = i * 4;
+    if (covered) {
+      if (dm <= wetW) { o[p] *= 0.78; o[p + 1] *= 0.78; o[p + 2] *= 0.8; }
+    } else if (dm <= foamW + 1 && hash2(x, y, 5) < 0.88) {
+      put(o, x, y, [238, 249, 252], dm <= foamW ? 0.85 : 0.35);
+    }
+  }
+}
+
+function compose(st, f) {
+  const out = new Uint8ClampedArray(paintBase(st.t, st.v, f));
+  const landCov = st.t <= SHALLOW ? new Uint8Array(TS * TS) : null;
+  let anyLand = false;
+  for (const [u, mask] of st.fr) {
+    const cov = coverage(u, mask), src = paintBase(u, u === SAND ? 7 : 0, u === SHALLOW ? f : 0);
+    for (let i = 0; i < TS * TS; i++) {
+      if (!cov[i]) continue;
+      const p = i * 4;
+      out[p] = src[p]; out[p + 1] = src[p + 1]; out[p + 2] = src[p + 2]; out[p + 3] = 255;
+      if (landCov && u >= SAND) { landCov[i] = 1; anyLand = true; }
+    }
+    if (st.t >= SAND) {
+      const k = u === ROCK ? 0.6 : 0.84;
+      for (let y = 0; y < TS; y++) for (let x = 0; x < TS; x++) {
+        const i = y * TS + x;
+        if (!cov[i]) continue;
+        const edge = (x > 0 && !cov[i - 1]) || (x < TS - 1 && !cov[i + 1]) || (y > 0 && !cov[i - TS]) || (y < TS - 1 && !cov[i + TS]);
+        if (edge) { out[i * 4] *= k; out[i * 4 + 1] *= k; out[i * 4 + 2] *= k; }
+      }
+    }
+  }
+  if (anyLand) shoreFX(out, landCov, f);
+  return out;
+}
+
+// Tile styles: unique (terrain, variant, fringe masks) combinations.
+function buildStyles(w) {
+  const { W, H, T, V } = w, N = W * H;
+  const S = new Uint32Array(N), styles = [], map = new Map();
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, t = T[i];
+    let fr = null;
+    for (let u = t + 1; u <= ROCK; u++) {
+      let mask = 0;
+      for (let k = 0; k < 8; k++) {
+        const nx = x + DIRS[k][0], ny = y + DIRS[k][1];
+        if (nx >= 0 && ny >= 0 && nx < W && ny < H && T[ny * W + nx] === u) mask |= 1 << k;
+      }
+      if (mask) (fr || (fr = [])).push([u, mask]);
+    }
+    const v = t <= SHALLOW ? V[i] & 3 : V[i];
+    const key = fr ? t + "," + v + "," + fr.map(a => a[0] + ":" + a[1]).join("|") : t + "," + v;
+    let id = map.get(key);
+    if (id === undefined) {
+      id = styles.length; map.set(key, id);
+      styles.push({ t, v, fr: fr || [], cv: [] });
+    }
+    S[i] = id;
+  }
+  w.S = S; w.styles = styles;
+
+  const mini = document.createElement("canvas");
+  mini.width = W; mini.height = H;
+  const img = new ImageData(W, H);
+  for (let i = 0; i < N; i++) {
+    const c = TERRAIN[T[i]].mini;
+    const j = (T[i] === ROCK ? (V[i] >> 3) * 10 : 0);
+    img.data[i * 4] = c[0] + j; img.data[i * 4 + 1] = c[1] + j; img.data[i * 4 + 2] = c[2] + j; img.data[i * 4 + 3] = 255;
+  }
+  mini.getContext("2d").putImageData(img, 0, 0);
+  w.miniCanvas = mini;
+}
+
+function tileCanvas(st, f) {
+  let c = st.cv[f];
+  if (!c) {
+    c = document.createElement("canvas"); c.width = c.height = TS;
+    c.getContext("2d").putImageData(new ImageData(compose(st, f), TS, TS), 0, 0);
+    st.cv[f] = c;
+  }
+  return c;
+}
+
+// ---------------------------------------------------------------------------
+// UI / rendering
+// ---------------------------------------------------------------------------
+const $ = id => document.getElementById(id);
+const cvs = $("map"), ctx = cvs.getContext("2d"), miniCv = $("mini"), mctx = miniCv.getContext("2d");
+let world = null, zoom = 2, cam = { x: 0, y: 0 }, dpr = 1, dirty = true, paused = false, showGrid = false;
+let lastWf = -1, lastSf = -1, curNow = 0, hover = null, overlay = "none";
+
+function readParams() {
+  return { water: +$("water").value / 100, rock: +$("rock").value / 100, desert: +$("desert").value / 100 };
+}
+function syncLabels() {
+  $("waterV").textContent = $("water").value + "%";
+  $("rockV").textContent = $("rock").value + "%";
+  $("desertV").textContent = $("desert").value + "%";
+}
+function randomSeed() { return Math.random().toString(36).slice(2, 8); }
+
+function regenerate(keepView) {
+  syncLabels();
+  const size = +$("size").value;
+  world = buildWorld(size, size, $("seed").value || "0", readParams());
+  if (!keepView) { cam.x = world.hub.x * TS + TS / 2; cam.y = world.hub.y * TS + TS / 2; zoom = Math.min(zoom, 3); }
+  clampCam(); showStats(); dirty = true;
+}
+
+function showStats() {
+  const w = world, N = w.W * w.H;
+  $("terrain").innerHTML = TERRAIN.map((t, i) => {
+    const c = t.mini;
+    return `<div class="row"><span class="sw" style="background:rgb(${c})"></span><span class="n">${t.name}</span><span class="v">${(100 * w.counts[i] / N).toFixed(1)}%</span></div>`;
+  }).join("") +
+    `<div class="row"><span class="n">Ground passable</span><span class="v">${t(w, "pass")}</span></div>` +
+    `<div class="row"><span class="n">Buildable</span><span class="v">${t(w, "build")}</span></div>`;
+  $("checks").innerHTML = w.checks.map(c => `<div class="row"><span class="n ${c.ok ? "ok" : "bad"}">${c.ok ? "✔" : "✘"} ${c.label}</span><span class="v">${c.detail}</span></div>`).join("") +
+    (w.ok ? "" : `<div class="bad" style="margin-top:4px">No valid map in ${w.attempts} attempts — showing the last one.</div>`);
+  $("gstats").innerHTML =
+    `<div class="row"><span class="n">Map</span><span class="v">${w.W} × ${w.H} (${(N / 1000).toFixed(0)}k tiles)</span></div>` +
+    `<div class="row"><span class="n">Attempts</span><span class="v">${w.attempts}</span></div>` +
+    `<div class="row"><span class="n">Final seed</span><span class="v">${w.seed}</span></div>` +
+    `<div class="row"><span class="n">Generate</span><span class="v">${w.genMs.toFixed(0)} ms</span></div>` +
+    `<div class="row"><span class="n">Tile styles</span><span class="v">${w.styles.length} (${w.styleMs.toFixed(0)} ms)</span></div>` +
+    `<div class="row"><span class="n">Hub</span><span class="v">${w.hub.x}, ${w.hub.y}</span></div>`;
+}
+function t(w, key) {
+  let n = 0;
+  for (let i = 0; i < 5; i++) if (TERRAIN[i][key]) n += w.counts[i];
+  return (100 * n / (w.W * w.H)).toFixed(1) + "%";
+}
+
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  const r = cvs.getBoundingClientRect();
+  cvs.width = Math.max(1, Math.round(r.width * dpr)); cvs.height = Math.max(1, Math.round(r.height * dpr));
+  dirty = true;
+}
+function clampCam() {
+  if (!world) return;
+  cam.x = Math.max(0, Math.min(world.W * TS, cam.x));
+  cam.y = Math.max(0, Math.min(world.H * TS, cam.y));
+}
+
+// Camera is the world-pixel position at the centre of the canvas.
+const sx = wx => Math.round((wx - cam.x) * zoom + cvs.width / 2);
+const sy = wy => Math.round((wy - cam.y) * zoom + cvs.height / 2);
+
+function render(now) {
+  const { W, H, S, styles, T } = world;
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = "#0d0f0d"; ctx.fillRect(0, 0, cvs.width, cvs.height);
+  const z = zoom * dpr;   // device pixels per native pixel
+  const left = cam.x - cvs.width / 2 / z, top = cam.y - cvs.height / 2 / z;
+  const tx0 = Math.max(0, Math.floor(left / TS)), ty0 = Math.max(0, Math.floor(top / TS));
+  const tx1 = Math.min(W - 1, Math.floor((left + cvs.width / z) / TS)), ty1 = Math.min(H - 1, Math.floor((top + cvs.height / z) / TS));
+  const px = wx => Math.round((wx - left) * z), py = wy => Math.round((wy - top) * z);
+  const wf = Math.floor(now / WATER_MS) % F, sf = Math.floor(now / SAND_MS) % F;
+  for (let ty = ty0; ty <= ty1; ty++) {
+    const y0 = py(ty * TS), y1 = py((ty + 1) * TS);
+    for (let tx = tx0; tx <= tx1; tx++) {
+      const st = styles[S[ty * W + tx]];
+      const f = st.t <= SHALLOW ? wf : st.t === SAND ? sf : 0;
+      const x0 = px(tx * TS);
+      ctx.drawImage(tileCanvas(st, f), x0, y0, px((tx + 1) * TS) - x0, y1 - y0);
+    }
+  }
+
+  if (overlay !== "none") {
+    ctx.fillStyle = overlay === "pass" ? "rgba(225,60,50,.38)" : overlay === "build" ? "rgba(70,225,90,.38)" : "rgba(255,200,60,.34)";
+    for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
+      const i = ty * W + tx, tr = TERRAIN[T[i]];
+      const on = overlay === "pass" ? !tr.pass : overlay === "build" ? tr.build : world.reach[i] === 1;
+      if (on) { const x0 = px(tx * TS), y0 = py(ty * TS); ctx.fillRect(x0, y0, px((tx + 1) * TS) - x0, py((ty + 1) * TS) - y0); }
+    }
+  }
+
+  if (showGrid && z >= 2) {
+    ctx.strokeStyle = "rgba(0,0,0,.28)"; ctx.lineWidth = 1; ctx.beginPath();
+    for (let tx = tx0; tx <= tx1 + 1; tx++) { const x = px(tx * TS) + 0.5; ctx.moveTo(x, py(ty0 * TS)); ctx.lineTo(x, py((ty1 + 1) * TS)); }
+    for (let ty = ty0; ty <= ty1 + 1; ty++) { const y = py(ty * TS) + 0.5; ctx.moveTo(px(tx0 * TS), y); ctx.lineTo(px((tx1 + 1) * TS), y); }
+    ctx.stroke();
+  }
+
+  drawHub(px, py, z, now);
+  drawMini();
+}
+
+function drawHub(px, py, z, now) {
+  const h = world.hub, cx = px(h.x * TS + TS / 2), cy = py(h.y * TS + TS / 2), s = 1.5 * TS * z;
+  const pulse = 0.5 + 0.5 * Math.sin(now / 350);
+  ctx.save();
+  ctx.fillStyle = "#2a2d28"; ctx.strokeStyle = "#efbd64"; ctx.lineWidth = Math.max(1, 0.12 * z * TS / 4);
+  ctx.fillRect(cx - s / 2, cy - s / 2, s, s); ctx.strokeRect(cx - s / 2, cy - s / 2, s, s);
+  ctx.fillStyle = "#efbd64"; ctx.fillRect(cx - s / 6, cy - s / 6, s / 3, s / 3);
+  ctx.globalAlpha = 0.5 * (1 - pulse); ctx.beginPath(); ctx.arc(cx, cy, s * (0.7 + 0.9 * pulse), 0, TAU); ctx.stroke();
+  ctx.restore();
+}
+
+function viewRectTiles() {
+  const z = zoom * dpr;
+  return { x: (cam.x - cvs.width / 2 / z) / TS, y: (cam.y - cvs.height / 2 / z) / TS, w: cvs.width / z / TS, h: cvs.height / z / TS };
+}
+function drawMini() {
+  const W = world.W, k = miniCv.width / W;
+  mctx.imageSmoothingEnabled = false;
+  mctx.drawImage(world.miniCanvas, 0, 0, miniCv.width, miniCv.height);
+  const v = viewRectTiles();
+  mctx.strokeStyle = "#fff"; mctx.lineWidth = 1.5;
+  mctx.strokeRect(v.x * k, v.y * k, v.w * k, v.h * k);
+  mctx.fillStyle = "#efbd64"; mctx.fillRect(world.hub.x * k - 2, world.hub.y * k - 2, 4, 4);
+}
+
+let wasPaused = false;
+function loop(now) {
+  curNow = now;
+  const wf = Math.floor(now / WATER_MS) % F, sf = Math.floor(now / SAND_MS) % F;
+  if (!paused && (wf !== lastWf || sf !== lastSf)) { lastWf = wf; lastSf = sf; dirty = true; }
+  if (dirty && world) { render(paused ? pausedAt : now); dirty = false; }
+  requestAnimationFrame(loop);
+}
+let pausedAt = 0;
+
+// --- interaction ---
+function tileAt(clientX, clientY) {
+  const r = cvs.getBoundingClientRect(), z = zoom;
+  const wx = cam.x + (clientX - r.left - r.width / 2) / z, wy = cam.y + (clientY - r.top - r.height / 2) / z;
+  const tx = Math.floor(wx / TS), ty = Math.floor(wy / TS);
+  return tx >= 0 && ty >= 0 && tx < world.W && ty < world.H ? { x: tx, y: ty } : null;
+}
+function updateInfo() {
+  if (!hover) { $("info").textContent = "zoom " + zoom.toFixed(2) + "×"; return; }
+  const i = hover.y * world.W + hover.x, tr = TERRAIN[world.T[i]];
+  $("info").innerHTML = `<b>${tr.name}</b> · ${hover.x}, ${hover.y} · ${tr.pass ? "walkable" : "blocked"} · ${tr.build ? "buildable" : tr.note ? tr.note : "not buildable"} · ${zoom.toFixed(2)}×`;
+}
+
+let drag = null;
+cvs.addEventListener("pointerdown", e => {
+  drag = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y };
+  cvs.setPointerCapture(e.pointerId); cvs.classList.add("drag");
+});
+cvs.addEventListener("pointermove", e => {
+  if (!world) return;
+  if (drag) { cam.x = drag.cx - (e.clientX - drag.x) / zoom; cam.y = drag.cy - (e.clientY - drag.y) / zoom; clampCam(); dirty = true; }
+  hover = tileAt(e.clientX, e.clientY); updateInfo();
+});
+cvs.addEventListener("pointerup", () => { drag = null; cvs.classList.remove("drag"); });
+cvs.addEventListener("pointerleave", () => { hover = null; updateInfo(); });
+cvs.addEventListener("wheel", e => {
+  e.preventDefault();
+  const r = cvs.getBoundingClientRect();
+  const mx = e.clientX - r.left - r.width / 2, my = e.clientY - r.top - r.height / 2;
+  const wx = cam.x + mx / zoom, wy = cam.y + my / zoom;
+  zoom = Math.max(0.5, Math.min(8, zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+  cam.x = wx - mx / zoom; cam.y = wy - my / zoom; clampCam(); dirty = true; updateInfo();
+}, { passive: false });
+
+function miniJump(e) {
+  const r = miniCv.getBoundingClientRect();
+  cam.x = (e.clientX - r.left) / r.width * world.W * TS; cam.y = (e.clientY - r.top) / r.height * world.H * TS;
+  clampCam(); dirty = true;
+}
+let miniDrag = false;
+miniCv.addEventListener("pointerdown", e => { miniDrag = true; miniCv.setPointerCapture(e.pointerId); miniJump(e); });
+miniCv.addEventListener("pointermove", e => { if (miniDrag) miniJump(e); });
+miniCv.addEventListener("pointerup", () => { miniDrag = false; });
+
+const keys = new Set();
+window.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  const k = e.key.toLowerCase();
+  if (k === "g") toggleGrid();
+  else if (k === " ") { e.preventDefault(); togglePause(); }
+  else if (k === "r") newSeed();
+  else if (k === "+" || k === "=") { zoom = Math.min(8, zoom * 1.25); dirty = true; }
+  else if (k === "-") { zoom = Math.max(0.5, zoom / 1.25); dirty = true; }
+  else keys.add(k);
+});
+window.addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+setInterval(() => {
+  if (!world || !keys.size) return;
+  const step = 14 / zoom;
+  if (keys.has("a") || keys.has("arrowleft")) cam.x -= step;
+  if (keys.has("d") || keys.has("arrowright")) cam.x += step;
+  if (keys.has("w") || keys.has("arrowup")) cam.y -= step;
+  if (keys.has("s") || keys.has("arrowdown")) cam.y += step;
+  clampCam(); dirty = true;
+}, 16);
+
+function toggleGrid() { showGrid = !showGrid; $("grid").classList.toggle("on", showGrid); dirty = true; }
+function togglePause() {
+  paused = !paused; pausedAt = curNow;
+  $("pause").classList.toggle("on", paused); $("pause").textContent = paused ? "Resume animation" : "Pause animation";
+  dirty = true;
+}
+function newSeed() { $("seed").value = randomSeed(); regenerate(false); }
+
+$("gen").onclick = () => regenerate(false);
+$("newSeed").onclick = newSeed;
+$("seed").addEventListener("keydown", e => { if (e.key === "Enter") regenerate(false); });
+$("size").onchange = () => regenerate(false);
+for (const id of ["water", "rock", "desert"]) {
+  $(id).addEventListener("input", syncLabels);
+  $(id).addEventListener("change", () => regenerate(true));
+}
+$("overlay").onchange = e => { overlay = e.target.value; dirty = true; };
+$("grid").onclick = toggleGrid;
+$("pause").onclick = togglePause;
+new ResizeObserver(resize).observe(cvs);
+
+$("seed").value = "ironhold";
+resize();
+regenerate(false);
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
